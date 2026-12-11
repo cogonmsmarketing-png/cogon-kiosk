@@ -1,0 +1,11 @@
+{
+  "name": "Cogon Meatshop Attendance",
+  "short_name": "Attendance",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#2a1c16",
+  "theme_color": "#2a1c16",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
