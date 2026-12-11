@@ -4,7 +4,7 @@
 import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
 
-const VERSION = '1.0';
+const VERSION = '1.1';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -113,7 +113,7 @@ function shell(inner, { bar = true } = {}) {
     </header>
     ${inner}
     ${bar ? `<footer class="bar">
-      <button class="syncbtn ${n ? (old ? 'warn' : 'due') : ''}" id="sync">${n ? `⬆ SYNC <span class="pill">${n}</span>` : '✅ All synced'}</button>
+      <button class="syncbtn ${n ? (old ? 'warn' : 'due') : ''}" id="sync">${n ? `${sending ? '⬆ Sending…' : '⬆ SYNC'} <span class="pill">${n}</span>` : '✅ All synced'}</button>
       <button class="ghost" id="menu" aria-label="Admin menu">⚙︎</button>
     </footer>
     ${old ? '<div class="alert">⚠️ Some records are more than a day old and not synced yet. Connect to the internet and tap SYNC.</div>' : ''}` : ''}
@@ -154,7 +154,12 @@ function renderHome() {
   </main>`);
   tick(); wireBar();
   app.querySelectorAll('[data-l]').forEach((b) => b.onclick = () => { letter = letter === b.dataset.l ? '' : b.dataset.l; renderHome(); goHome(60000); });
-  app.querySelectorAll('[data-name]').forEach((b) => b.onclick = () => renderAction(roster.staff.find((s) => s.name === b.dataset.name)));
+  app.querySelectorAll('[data-name]').forEach((b) => b.onclick = () => {
+    const person = roster.staff.find((s) => s.name === b.dataset.name);
+    // not yet timed in today → the only choice is Time In, so open the camera right away (one tap less in a rush)
+    if (!lastToday(person.name)) return punch(person, 'in', true);
+    renderAction(person);
+  });
 }
 
 // ---- pick Time In / Break / Time Out ----
@@ -178,7 +183,7 @@ function renderAction(person, showAll = false) {
   goHome(45000);
 }
 
-async function punch(person, type) {
+async function punch(person, type, direct = false) {
   clearTimeout(homeTimer);
   const consent = ls.get('consent', {});
   if (!consent[person.name]) {
@@ -186,28 +191,40 @@ async function punch(person, type) {
     if (!ok) return renderHome();
     consent[person.name] = new Date().toISOString(); ls.set('consent', consent);
   }
-  const photo = await takeStampedPhoto({ stamp: { name: person.name, type, company: roster.company, place: cfg.device },
+  const shot = await takeStampedPhoto({ stamp: { name: person.name, type, company: roster.company, place: cfg.device },
     facingKey: 'kiosk_cam', hint: 'Look at the camera · Wear your uniform · Tumingin sa camera' });
-  if (!photo) return renderAction(person);
-  const rec = { id: uuid(), name: person.name, position: person.position || '', type, ts: new Date().toISOString(),
-    device: cfg.device, photo, consent_at: consent[person.name], synced: false };
+  if (!shot) return direct ? renderHome() : renderAction(person);
+  // the recorded time is the moment the photo was taken (same as the time printed on the photo)
+  const rec = { id: uuid(), name: person.name, position: person.position || '', type, ts: shot.at,
+    device: cfg.device, photo: shot.photo, consent_at: consent[person.name], synced: false };
   try { await db.put(rec); } catch (e) {
     alert('Could not save on this tablet (storage full?). Tell the admin.\n' + e.message);
     return renderHome();
   }
   punches.push(rec);
   beep();
+  if (ls.get('gallery', true)) saveToGallery(rec);
   letter = '';
+  setTimeout(autoSend, 2500);   // send quietly in the background; staff never wait for it
   app.innerHTML = shell(`<main class="center done">
     <div class="big-ok">✅</div>
     <h2>${ICON[type]} ${LABEL[type]} · ${timeStr(rec.ts)}</h2>
     <p class="nm2">${esc(person.name)}</p>
-    <p class="sub">Saved on this tablet. Salamat!</p>
-    <button class="primary" id="ok">OK</button>
+    <p class="sub">Saved ✓ Salamat! · Next person, tap anywhere</p>
   </main>`, { bar: false });
   tick();
-  $('#ok').onclick = renderHome;
-  goHome(4000);
+  app.querySelector('.done').onclick = renderHome;
+  goHome(1500);
+}
+// A copy of the stamped photo in the device's Downloads folder (shows in Gallery / Google Photos).
+// It survives even if Chrome's data is cleared. Chrome asks once: "Allow multiple downloads" → Allow.
+function saveToGallery(rec) {
+  try {
+    const a = document.createElement('a');
+    a.href = rec.photo;
+    a.download = `Attendance ${dayKey(rec.ts)} ${fmt(rec.ts, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).replace(':', '')} ${rec.name.replace(/[^\w\- ñÑ.]/g, '')} ${LABEL[rec.type]}.jpg`;
+    document.body.appendChild(a); a.click(); a.remove();
+  } catch { /* the main copy is still saved */ }
 }
 function beep() {
   try {
@@ -218,55 +235,86 @@ function beep() {
   } catch { /* ignore */ }
 }
 
-// ---------------- SYNC ----------------
-let syncing = false;
+// ---------------- sending to the sheet (background + SYNC button) ----------------
+let sending = null;          // the send in progress (shared by background and the SYNC button)
+let retryTimer = null, retryMs = 30000;
+async function sendPending(onProgress) {
+  if (sending) return sending;
+  sending = (async () => {
+    await reload();
+    const todo = unsynced();
+    let sent = 0, error = '';
+    try {
+      for (let i = 0; i < todo.length; i += BATCH) {
+        const chunk = todo.slice(i, i + BATCH);
+        const j = await callSheet({ action: 'sync', sent_at: new Date().toISOString(),
+          items: chunk.map(({ id, name, position, type, ts, device, photo, consent_at }) => ({ id, name, position, type, ts, device, photo, consent_at })) }, 120000);
+        const okIds = new Set((j.results || []).filter((x) => x.ok).map((x) => x.id));
+        const now = new Date().toISOString();
+        const done = chunk.filter((p) => okIds.has(p.id)).map((p) => ({ ...p, synced: true, synced_at: now }));
+        await db.putMany(done);
+        sent += done.length;
+        onProgress?.(sent, todo.length);
+        const bad = (j.results || []).find((x) => !x.ok);
+        if (bad) { error = bad.error || 'Some records were not accepted.'; break; }
+      }
+      if (sent && Date.now() - Date.parse(roster.fetched_at || 0) > 3600e3) { try { await fetchRoster(); } catch { /* optional */ } }
+      await cleanup();
+    } catch (e) { error = e.message; }
+    await reload();
+    return { sent, total: todo.length, error };
+  })();
+  try { return await sending; } finally { sending = null; refreshBar(); }
+}
+// quietly send whatever is waiting; if it fails, try again later (30s, 1m, 2m … up to 10m)
+async function autoSend() {
+  clearTimeout(retryTimer);
+  if (!cfg || !unsynced().length) return;
+  if (!navigator.onLine) { retryTimer = setTimeout(autoSend, 60000); return; }
+  refreshBar(true);
+  const r = await sendPending();
+  if (r.error) { retryTimer = setTimeout(autoSend, retryMs); retryMs = Math.min(retryMs * 2, 600000); }
+  else { retryMs = 30000; if (unsynced().length) retryTimer = setTimeout(autoSend, 1000); }   // more came in while sending
+}
+addEventListener('online', () => { retryMs = 30000; autoSend(); });
+setInterval(() => { if (!sending) autoSend(); }, 5 * 60000);
+// update just the bottom button (without redrawing the screen someone is using)
+function refreshBar(busy = !!sending) {
+  const b = $('#sync'); if (!b) return;
+  const n = unsynced().length;
+  b.className = `syncbtn ${busy ? 'due' : n ? 'due' : ''}`;
+  b.innerHTML = busy && n ? `⬆ Sending… <span class="pill">${n}</span>` : n ? `⬆ SYNC <span class="pill">${n}</span>` : '✅ All synced';
+}
+
+// the SYNC button: same sending, with a progress screen
 async function syncNow() {
-  if (syncing) return;
   await reload();
-  const todo = unsynced();
-  if (!todo.length) { toast('Everything is already synced ✓', 'ok'); return renderHome(); }
-  syncing = true;
+  if (!unsynced().length && !sending) { toast('Everything is already synced ✓', 'ok'); return renderHome(); }
   clearTimeout(homeTimer);
-  const total = todo.length;
-  let sent = 0, failed = '';
-  const draw = (msg) => {
+  const total0 = unsynced().length;
+  const draw = (sent, total, msg) => {
     app.innerHTML = shell(`<main class="center">
       <h2>⬆ Sending to the Google Sheet…</h2>
-      <div class="progress"><div style="width:${Math.round((sent / total) * 100)}%"></div></div>
+      <div class="progress"><div style="width:${total ? Math.round((sent / total) * 100) : 0}%"></div></div>
       <p class="big-num">${sent} / ${total}</p>
       <p class="sub">${esc(msg || 'Please keep this screen open and stay connected.')}</p>
     </main>`, { bar: false });
     tick();
   };
-  draw();
-  try {
-    for (let i = 0; i < todo.length; i += BATCH) {
-      const chunk = todo.slice(i, i + BATCH);
-      const j = await callSheet({ action: 'sync', sent_at: new Date().toISOString(),
-        items: chunk.map(({ id, name, position, type, ts, device, photo, consent_at }) => ({ id, name, position, type, ts, device, photo, consent_at })) }, 120000);
-      const okIds = new Set((j.results || []).filter((x) => x.ok).map((x) => x.id));
-      const now = new Date().toISOString();
-      const done = chunk.filter((p) => okIds.has(p.id)).map((p) => ({ ...p, synced: true, synced_at: now }));
-      await db.putMany(done);
-      sent += done.length;
-      const bad = (j.results || []).find((x) => !x.ok);
-      if (bad) { failed = bad.error || 'Some records were not accepted.'; break; }
-      draw();
-    }
-    try { await fetchRoster(); } catch { /* staff list refresh is optional */ }
-    await cleanup();
-  } catch (e) { failed = e.message; }
-  syncing = false;
-  await reload();
+  draw(0, total0);
+  if (sending) await sending.catch(() => {});    // a background send was already running: let it finish first
+  const r = unsynced().length ? await sendPending((a, b) => draw(a, b)) : { sent: total0, total: total0, error: '' };
+  retryMs = 30000;
   const left = unsynced().length;
   app.innerHTML = shell(`<main class="center">
-    <div class="big-ok">${failed ? '⚠️' : '✅'}</div>
-    <h2>${failed ? `Sent ${sent} of ${total}` : `All ${total} sent ✓`}</h2>
-    ${failed ? `<p class="err">${esc(failed)}</p><p class="sub">${left} still saved on this tablet — nothing is lost. Tap SYNC again later.</p>` : '<p class="sub">Times are in the DTR and photos are in Google Drive.</p>'}
+    <div class="big-ok">${r.error ? '⚠️' : '✅'}</div>
+    <h2>${r.error ? `Sent ${r.sent} of ${r.total}` : 'All sent ✓'}</h2>
+    ${r.error ? `<p class="err">${esc(r.error)}</p><p class="sub">${left} still saved on this tablet — nothing is lost. It will keep trying by itself, or tap SYNC again later.</p>` : '<p class="sub">Times are in the DTR and photos are in Google Drive.</p>'}
     <button class="primary" id="ok">OK</button>
   </main>`, { bar: false });
   tick();
   $('#ok').onclick = renderHome;
+  if (r.error) retryTimer = setTimeout(autoSend, retryMs);
 }
 async function cleanup() {
   const now = Date.now(), changed = [];
@@ -294,6 +342,7 @@ function renderMenu() {
     <div class="menu">
       <button id="m-saved">📁 Saved on this tablet <span class="pill">${punches.length}</span><small>${n} not synced yet</small></button>
       <button id="m-staff">🔄 Refresh staff list<small>${roster.staff.length} staff · ${roster.fetched_at ? 'updated ' + fmt(roster.fetched_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never'}</small></button>
+      <button id="m-gal">🖼️ Photo copy in Gallery: <b>${ls.get('gallery', true) ? 'ON' : 'OFF'}</b><small>Each photo is also saved to this device's Downloads (shows in Gallery). Tap to switch.</small></button>
       <button id="m-backup">💾 Download backup (CSV + photos)<small>For when the internet is down for days. Import it from the sheet's ⏱ Attendance menu.</small></button>
       <button id="m-setup">🔧 Settings<small>Sync link, sync code, device name, admin PIN</small></button>
       <button id="m-full">⛶ Full screen</button>
@@ -313,6 +362,7 @@ function renderMenu() {
     catch (err) { toast(err.message, 'err'); btn.disabled = false; }
   };
   $('#m-backup').onclick = downloadBackup;
+  $('#m-gal').onclick = () => { ls.set('gallery', !ls.get('gallery', true)); renderMenu(); };
 }
 function renderSaved() {
   const rows = [...punches].reverse();
@@ -397,5 +447,6 @@ function renderSetup(editing = false) {
   renderHome();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
   // keep the staff list fresh when online (quietly, at most every 6 hours)
+  setTimeout(autoSend, 3000);
   if (cfg && navigator.onLine && Date.now() - Date.parse(roster.fetched_at || 0) > 6 * 3600e3) fetchRoster().then(() => { if (!letter) renderHome(); }).catch(() => {});
 })();

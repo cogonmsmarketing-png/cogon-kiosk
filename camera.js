@@ -4,13 +4,21 @@ const W = 480, H = 640; // portrait 3:4, about 40–70 KB as JPEG
 const ACCENT = { in: '#1f9d55', break_out: '#d69e2e', break_in: '#d69e2e', out: '#c53030' };
 const LABEL = { in: 'TIME IN', break_out: 'BREAK OUT', break_in: 'BREAK IN', out: 'TIME OUT' };
 
+// The camera is kept "warm" for a short while after each photo, so the next person in line
+// doesn't wait for it to start again (important when many staff clock in at the same minute).
+const warm = { stream: null, facing: null, timer: null };
+function release(ms) {
+  clearTimeout(warm.timer);
+  warm.timer = setTimeout(() => { warm.stream?.getTracks().forEach((t) => t.stop()); warm.stream = null; }, ms);
+}
 function el(html) { const d = document.createElement('div'); d.innerHTML = html.trim(); return d.firstChild; }
 
 /**
  * Opens a full-screen camera. Resolves with a JPEG data URL, or null if cancelled.
  * stamp: { name, type, company, place }   facingKey: localStorage key to remember the chosen camera
  */
-export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_facing', hint = 'Show your face and uniform' }) {
+/** Resolves with { photo: <JPEG data URL>, at: <ISO time the photo was taken> }, or null if cancelled. */
+export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_facing', hint = 'Show your face and uniform', keepWarmMs = 90000 }) {
   return new Promise((resolve) => {
     try { facing = localStorage.getItem(facingKey) || facing; } catch { /* ignore */ }
     let stream = null, done = false;
@@ -32,8 +40,10 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
     const shutter = ov.querySelector('[data-a="shoot"]');
     let shot = null;
 
-    const stop = () => { stream?.getTracks().forEach((t) => t.stop()); stream = null; };
-    const finish = (val) => { if (done) return; done = true; stop(); ov.remove(); document.removeEventListener('keydown', onKey); resolve(val); };
+    let shotAt = null;
+    // keep the stream alive for the next person; it is switched off after keepWarmMs of no use
+    const stop = () => { if (stream) { warm.stream = stream; warm.facing = facing; release(keepWarmMs); } stream = null; };
+    const finish = (val) => { if (done) return; done = true; stop(); video.srcObject = null; ov.remove(); document.removeEventListener('keydown', onKey); resolve(val); };
     const onKey = (e) => { if (e.key === 'Escape') finish(null); };
     document.addEventListener('keydown', onKey);
 
@@ -41,7 +51,11 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
       stop(); shutter.disabled = true; msg.hidden = false; msg.textContent = 'Starting camera…';
       if (!navigator.mediaDevices?.getUserMedia) { msg.textContent = 'This device or browser has no camera access.'; return; }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 960 }, height: { ideal: 1280 } }, audio: false });
+        clearTimeout(warm.timer);
+        const live = warm.stream && warm.facing === facing && warm.stream.getVideoTracks().some((t) => t.readyState === 'live');
+        if (!live) { warm.stream?.getTracks().forEach((t) => t.stop()); warm.stream = null; }
+        stream = live ? warm.stream : await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 960 }, height: { ideal: 1280 } }, audio: false });
+        warm.stream = null;
         if (done) return stop();
         video.srcObject = stream;
         video.classList.toggle('mirror', facing === 'user');
@@ -65,7 +79,8 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
       if (facing === 'user') { g.translate(W, 0); g.scale(-1, 1); }
       g.drawImage(video, (W - dw) / 2, (H - dh) / 2, dw, dh);
       g.restore();
-      drawStamp(g, stamp);
+      shotAt = new Date();
+      drawStamp(g, stamp, shotAt);
       shot = c.toDataURL('image/jpeg', 0.72);
       img.src = shot; img.hidden = false; video.hidden = true;
       ov.querySelector('.cam-bar:not([data-review])').hidden = true;
@@ -77,16 +92,15 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
       const a = e.target.closest('[data-a]')?.dataset.a;
       if (a === 'cancel') finish(null);
       if (a === 'shoot') capture();
-      if (a === 'flip') { facing = facing === 'user' ? 'environment' : 'user'; try { localStorage.setItem(facingKey, facing); } catch { /* ignore */ } start(); }
+      if (a === 'flip') { stream?.getTracks().forEach((t) => t.stop()); stream = null; facing = facing === 'user' ? 'environment' : 'user'; try { localStorage.setItem(facingKey, facing); } catch { /* ignore */ } start(); }
       if (a === 'retake') { shot = null; img.hidden = true; video.hidden = false; ov.querySelector('.cam-bar:not([data-review])').hidden = false; ov.querySelector('[data-review]').hidden = true; start(); }
-      if (a === 'use' && shot) finish(shot);
+      if (a === 'use' && shot) finish({ photo: shot, at: shotAt.toISOString() });
     });
     start();
   });
 }
 
-function drawStamp(g, s) {
-  const now = new Date();
+function drawStamp(g, s, now = new Date()) {
   const time = now.toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit' });
   const date = now.toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
   const bandH = 168, y0 = H - bandH;
