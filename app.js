@@ -4,7 +4,7 @@
 import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
 
-const VERSION = '1.1';
+const VERSION = '1.3';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -154,25 +154,25 @@ function renderHome() {
   </main>`);
   tick(); wireBar();
   app.querySelectorAll('[data-l]').forEach((b) => b.onclick = () => { letter = letter === b.dataset.l ? '' : b.dataset.l; renderHome(); goHome(60000); });
-  app.querySelectorAll('[data-name]').forEach((b) => b.onclick = () => {
-    const person = roster.staff.find((s) => s.name === b.dataset.name);
-    // not yet timed in today → the only choice is Time In, so open the camera right away (one tap less in a rush)
-    if (!lastToday(person.name)) return punch(person, 'in', true);
-    renderAction(person);
-  });
+  app.querySelectorAll('[data-name]').forEach((b) => b.onclick = () => renderAction(roster.staff.find((s) => s.name === b.dataset.name)));
 }
 
 // ---- pick Time In / Break / Time Out ----
+// "Is this you?" — shows the person's face from their last clock-in on this device.
+// Tapping Time In / Break / Time Out is the "yes, that's me".
 function renderAction(person, showAll = false) {
   const last = lastToday(person.name);
   let allowed = NEXT[last?.type ?? null];
   if (showAll || !allowed.length) allowed = ['in', 'break_out', 'break_in', 'out'];
+  const face = ls.get('faces', {})[person.name];
   app.innerHTML = shell(`<main class="center">
-    <div class="who"><span class="av big" style="background:${colorFor(person.name)}">${esc(initials(person.name))}</span>
-      <div><h2>Hi, ${esc(person.name)}!</h2><div class="sub">${last ? `Last today: ${ICON[last.type]} ${LABEL[last.type]} at ${timeStr(last.ts)}` : 'Not yet timed in today'}</div></div></div>
+    <p class="isyou">Choose what you're doing · Ano ang gagawin mo?</p>
+    ${face ? `<img class="face" src="${face}" alt="">` : `<span class="av huge" style="background:${colorFor(person.name)}">${esc(initials(person.name))}</span>`}
+    <h2 class="bigname">${esc(person.name)}</h2>
+    <div class="sub">${esc(person.position || '')}${last ? ` · Last today: ${ICON[last.type]} ${LABEL[last.type]} at ${timeStr(last.ts)}` : ' · Not yet timed in today'}</div>
     <div class="acts">${allowed.map((t) => `<button class="act ${t}" data-t="${t}">${ICON[t]} ${LABEL[t]}<small>${TL[t]}</small></button>`).join('')}</div>
     <div class="row">
-      <button class="ghost" id="back">← Not me · Hindi ako</button>
+      <button class="ghost notme" id="back">✋ Not me · Hindi ako</button>
       ${showAll ? '' : '<button class="ghost" id="all">Other… · Iba pa</button>'}
     </div>
   </main>`, { bar: false });
@@ -181,6 +181,18 @@ function renderAction(person, showAll = false) {
   $('#all')?.addEventListener('click', () => renderAction(person, true));
   app.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => punch(person, b.dataset.t));
   goHome(45000);
+}
+// keep a small copy of each person's latest photo on this device for the "Is this you?" screen
+function rememberFace(name, photo) {
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const c = document.createElement('canvas'); c.width = 150; c.height = 200;
+      c.getContext('2d').drawImage(img, 0, 0, 150, 200);
+      const faces = ls.get('faces', {}); faces[name] = c.toDataURL('image/jpeg', 0.6); ls.set('faces', faces);
+    } catch { /* ignore */ }
+  };
+  img.src = photo;
 }
 
 async function punch(person, type, direct = false) {
@@ -193,7 +205,7 @@ async function punch(person, type, direct = false) {
   }
   const shot = await takeStampedPhoto({ stamp: { name: person.name, type, company: roster.company, place: cfg.device },
     facingKey: 'kiosk_cam', hint: 'Look at the camera · Wear your uniform · Tumingin sa camera' });
-  if (!shot) return direct ? renderHome() : renderAction(person);
+  if (!shot) { letter = ''; return renderHome(); }   // Cancel → back to the name list
   // the recorded time is the moment the photo was taken (same as the time printed on the photo)
   const rec = { id: uuid(), name: person.name, position: person.position || '', type, ts: shot.at,
     device: cfg.device, photo: shot.photo, consent_at: consent[person.name], synced: false };
@@ -204,17 +216,17 @@ async function punch(person, type, direct = false) {
   punches.push(rec);
   beep();
   if (ls.get('gallery', true)) saveToGallery(rec);
+  rememberFace(person.name, rec.photo);
   letter = '';
   setTimeout(autoSend, 2500);   // send quietly in the background; staff never wait for it
-  app.innerHTML = shell(`<main class="center done">
-    <div class="big-ok">✅</div>
-    <h2>${ICON[type]} ${LABEL[type]} · ${timeStr(rec.ts)}</h2>
+  app.innerHTML = shell(`<main class="center done approved">
+    <div class="check">✓</div>
     <p class="nm2">${esc(person.name)}</p>
-    <p class="sub">Saved ✓ Salamat! · Next person, tap anywhere</p>
+    <h2 class="atype ${type}">${ICON[type]} ${LABEL[type]}</h2>
   </main>`, { bar: false });
   tick();
   app.querySelector('.done').onclick = renderHome;
-  goHome(1500);
+  goHome(2000);
 }
 // A copy of the stamped photo in the device's Downloads folder (shows in Gallery / Google Photos).
 // It survives even if Chrome's data is cleared. Chrome asks once: "Allow multiple downloads" → Allow.
@@ -238,7 +250,7 @@ function beep() {
 // ---------------- sending to the sheet (background + SYNC button) ----------------
 let sending = null;          // the send in progress (shared by background and the SYNC button)
 let retryTimer = null, retryMs = 30000;
-async function sendPending(onProgress) {
+async function sendPending(onProgress, { force = false } = {}) {
   if (sending) return sending;
   sending = (async () => {
     await reload();
@@ -303,7 +315,7 @@ async function syncNow() {
   };
   draw(0, total0);
   if (sending) await sending.catch(() => {});    // a background send was already running: let it finish first
-  const r = unsynced().length ? await sendPending((a, b) => draw(a, b)) : { sent: total0, total: total0, error: '' };
+  const r = unsynced().length ? await sendPending((a, b) => draw(a, b), { force: true }) : { sent: total0, total: total0, error: '' };
   retryMs = 30000;
   const left = unsynced().length;
   app.innerHTML = shell(`<main class="center">

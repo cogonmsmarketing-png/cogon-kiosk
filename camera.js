@@ -23,17 +23,23 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
     try { facing = localStorage.getItem(facingKey) || facing; } catch { /* ignore */ }
     let stream = null, done = false;
     const ov = el(`<div class="cam-ov" role="dialog" aria-label="Take attendance photo">
-      <div class="cam-top"><b>${LABEL[stamp.type] || 'PHOTO'}</b><span>${escapeHtml(stamp.name || '')}</span></div>
+      <div class="cam-top"><b>${LABEL[stamp.type] || 'PHOTO'}</b><span class="cam-name">${escapeHtml(stamp.name || '')}</span></div>
       <div class="cam-stage"><video playsinline muted autoplay></video><img alt="" hidden><div class="cam-guide"></div><div class="cam-msg">Starting camera…</div></div>
       <div class="cam-hint">${escapeHtml(hint)}</div>
       <div class="cam-bar">
-        <button class="cam-side" data-a="cancel">Cancel</button>
+        <button class="cam-side" data-a="cancel">Not you?<br>Cancel</button>
         <button class="cam-shutter" data-a="shoot" aria-label="Take photo" disabled></button>
         <button class="cam-side" data-a="flip">↺ Flip</button>
       </div>
+      <div class="cam-confirm" hidden>
+        <div class="cc-q">Is this you? · Ikaw ba ito?</div>
+        <div class="cc-name">${escapeHtml(stamp.name || '')}</div>
+        <div class="cc-type">${LABEL[stamp.type] || ''}</div>
+      </div>
       <div class="cam-bar" hidden data-review>
+        <button class="cam-side cc-cancel" data-a="cancel">✕ Cancel</button>
         <button class="cam-side" data-a="retake">↺ Retake</button>
-        <button class="cam-use" data-a="use">✓ Use photo</button>
+        <button class="cam-use" data-a="use">✓ Confirm</button>
       </div></div>`);
     document.body.appendChild(ov);
     const video = ov.querySelector('video'), img = ov.querySelector('img'), msg = ov.querySelector('.cam-msg');
@@ -85,6 +91,7 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
       img.src = shot; img.hidden = false; video.hidden = true;
       ov.querySelector('.cam-bar:not([data-review])').hidden = true;
       ov.querySelector('[data-review]').hidden = false;
+      ov.querySelector('.cam-confirm').hidden = false; ov.querySelector('.cam-hint').hidden = true; ov.querySelector('.cam-top').hidden = true; ov.classList.add('reviewing');
       stop();
     }
 
@@ -93,7 +100,8 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
       if (a === 'cancel') finish(null);
       if (a === 'shoot') capture();
       if (a === 'flip') { stream?.getTracks().forEach((t) => t.stop()); stream = null; facing = facing === 'user' ? 'environment' : 'user'; try { localStorage.setItem(facingKey, facing); } catch { /* ignore */ } start(); }
-      if (a === 'retake') { shot = null; img.hidden = true; video.hidden = false; ov.querySelector('.cam-bar:not([data-review])').hidden = false; ov.querySelector('[data-review]').hidden = true; start(); }
+      if (a === 'retake') { shot = null; img.hidden = true; video.hidden = false; ov.querySelector('.cam-bar:not([data-review])').hidden = false; ov.querySelector('[data-review]').hidden = true;
+        ov.querySelector('.cam-confirm').hidden = true; ov.querySelector('.cam-hint').hidden = false; ov.querySelector('.cam-top').hidden = false; ov.classList.remove('reviewing'); start(); }
       if (a === 'use' && shot) finish({ photo: shot, at: shotAt.toISOString() });
     });
     start();

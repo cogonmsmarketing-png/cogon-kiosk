@@ -79,3 +79,28 @@ h2 { margin: .3rem 0; }
 .consent-actions button { padding: .8rem 1rem; border: 1px solid #ccc; background: #fff; color: #111; }
 .consent-actions .cam-use { border: none; background: #1f9d55; color: #fff; }
 @media (max-width: 520px) { #clk { font-size: 1.3rem; white-space: nowrap; } .brand { font-size: 1.05rem; } .clock .sub { display: none; } .names { grid-template-columns: 1fr; } .act { font-size: 1.35rem; } }
+
+/* "Is this you?" + Undo */
+.isyou { margin: 0; color: var(--mut); font-size: 1.1rem; }
+.face { width: 150px; height: 200px; object-fit: cover; border-radius: 18px; border: 4px solid var(--txt); background: #000; }
+.av.huge { width: 140px; height: 140px; font-size: 3rem; }
+.bigname { font-size: 2rem; margin: .2rem 0 0; }
+.notme { border-color: #e53e3e; color: #feb2b2; font-weight: 700; }
+.undo { margin-top: .8rem; background: #c05621; color: #fff; padding: .9rem 1.4rem; font-weight: 800; font-size: 1.1rem; }
+.undo.chip { margin: 0 0 .4rem; padding: .6rem 1rem; font-size: 1rem; }
+.cam-name { font-size: 1.6rem; font-weight: 800; }
+
+/* confirm after the photo, then approved */
+.cam-confirm { text-align: center; margin: .6rem 0; }
+.cam-confirm[hidden] { display: none; }
+.cc-q { color: #e6d6c6; font-size: 1.05rem; }
+.cc-name { font-size: 1.8rem; font-weight: 800; margin-top: .1rem; }
+.cc-type { display: inline-block; margin-top: .3rem; background: #9b1c1c; padding: .25rem .9rem; border-radius: 8px; font-size: 1.4rem; font-weight: 800; letter-spacing: .05em; }
+.cc-cancel { border-color: #e53e3e; color: #feb2b2; }
+.cam-top[hidden], .cam-hint[hidden] { display: none; }
+.approved { justify-content: center; min-height: 70vh; }
+.check { width: 150px; height: 150px; border-radius: 50%; background: var(--ok); display: grid; place-items: center; font-size: 6rem; font-weight: 900; color: #fff; }
+.atype { font-size: 2rem; margin: 0; padding: .4rem 1.2rem; border-radius: 12px; color: #fff; }
+.atype.in { background: var(--ok); } .atype.out { background: #c53030; } .atype.break_out, .atype.break_in { background: #b7791f; }
+.cam-ov.reviewing .cam-stage { max-height: calc(100vh - 330px - var(--badge-space, 0px)); }
+.approved .nm2 { font-size: 2.2rem; }
