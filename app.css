@@ -57,15 +57,15 @@ h2 { margin: .3rem 0; }
 .cam-ov { position: fixed; inset: 0; z-index: 3000; background: #111; color: #fff; display: flex; flex-direction: column; align-items: center; padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); }
 .cam-top { display: flex; gap: .6rem; align-items: baseline; justify-content: center; font-size: 1.1rem; margin-bottom: .5rem; }
 .cam-top b { background: #9b1c1c; padding: .1rem .55rem; border-radius: 6px; letter-spacing: .04em; }
-.cam-stage { position: relative; flex: 1; width: 100%; max-width: 480px; max-height: calc(100vh - 190px); aspect-ratio: 3 / 4; background: #000; border-radius: 16px; overflow: hidden; display: grid; place-items: center; }
+.cam-stage { position: relative; flex: none; width: 100%; max-width: 760px; aspect-ratio: 3 / 4; background: #000; border-radius: 16px; overflow: hidden; display: grid; place-items: center; }
 .cam-stage video { width: 100%; height: 100%; object-fit: cover; }
 .cam-stage img { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .cam-stage video.mirror { transform: scaleX(-1); }
-.cam-guide { position: absolute; left: 22%; right: 22%; top: 10%; bottom: 30%; border: 3px dashed rgba(255,255,255,.55); border-radius: 50% 50% 45% 45%; pointer-events: none; }
+.cam-guide { position: absolute; left: 36%; right: 36%; top: 8%; bottom: 46%; border: 3px dashed rgba(255,255,255,.55); border-radius: 50% 50% 45% 45%; pointer-events: none; }
 .cam-stage img:not([hidden]) ~ .cam-guide { display: none; }
 .cam-msg { position: absolute; inset: auto 1rem 1rem; text-align: center; background: rgba(0,0,0,.6); padding: .7rem; border-radius: 10px; }
 .cam-hint { color: #e6d6c6; margin: .5rem 0; text-align: center; }
-.cam-bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; width: 100%; max-width: 480px; }
+.cam-bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; width: 100%; max-width: 560px; }
 .cam-bar[hidden] { display: none; }
 .cam-side { background: transparent; color: #fff; border: 1px solid #555; border-radius: 12px; padding: .7rem 1rem; font-size: 1rem; min-width: 96px; justify-content: center; }
 .cam-shutter { width: 78px; height: 78px; border-radius: 50%; border: 5px solid #fff; background: #e53e3e; padding: 0; box-shadow: 0 0 0 4px rgba(255,255,255,.2); }
@@ -102,5 +102,6 @@ h2 { margin: .3rem 0; }
 .check { width: 150px; height: 150px; border-radius: 50%; background: var(--ok); display: grid; place-items: center; font-size: 6rem; font-weight: 900; color: #fff; }
 .atype { font-size: 2rem; margin: 0; padding: .4rem 1.2rem; border-radius: 12px; color: #fff; }
 .atype.in { background: var(--ok); } .atype.out { background: #c53030; } .atype.break_out, .atype.break_in { background: #b7791f; }
-.cam-ov.reviewing .cam-stage { max-height: calc(100vh - 330px - var(--badge-space, 0px)); }
 .approved .nm2 { font-size: 2.2rem; }
+.cam-shoulders { position: absolute; left: 22%; right: 22%; top: 50%; bottom: 0; border: 3px dashed rgba(255,255,255,.35); border-bottom: none; border-radius: 45% 45% 0 0; pointer-events: none; }
+.cam-stage img:not([hidden]) ~ .cam-shoulders { display: none; }

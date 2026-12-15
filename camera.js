@@ -1,6 +1,7 @@
 // Live camera capture with a Timemark-style stamp burned into the photo.
 // By design there is NO gallery / file upload: only a photo taken right now can be used. (Copied from the main system.)
-const W = 480, H = 640; // portrait 3:4, about 40–70 KB as JPEG
+const LONG = 640;    // longest side of the picture (about 20–40 KB as JPEG)
+const STAMP_H = 150; // dark strip under the picture with time, name, action
 const ACCENT = { in: '#1f9d55', break_out: '#d69e2e', break_in: '#d69e2e', out: '#c53030' };
 const LABEL = { in: 'TIME IN', break_out: 'BREAK OUT', break_in: 'BREAK IN', out: 'TIME OUT' };
 
@@ -24,7 +25,7 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
     let stream = null, done = false;
     const ov = el(`<div class="cam-ov" role="dialog" aria-label="Take attendance photo">
       <div class="cam-top"><b>${LABEL[stamp.type] || 'PHOTO'}</b><span class="cam-name">${escapeHtml(stamp.name || '')}</span></div>
-      <div class="cam-stage"><video playsinline muted autoplay></video><img alt="" hidden><div class="cam-guide"></div><div class="cam-msg">Starting camera…</div></div>
+      <div class="cam-stage"><video playsinline muted autoplay></video><img alt="" hidden><div class="cam-guide"></div><div class="cam-shoulders"></div><div class="cam-msg">Starting camera…</div></div>
       <div class="cam-hint">${escapeHtml(hint)}</div>
       <div class="cam-bar">
         <button class="cam-side" data-a="cancel">Not you?<br>Cancel</button>
@@ -42,17 +43,25 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
         <button class="cam-use" data-a="use">✓ Confirm</button>
       </div></div>`);
     document.body.appendChild(ov);
-    const video = ov.querySelector('video'), img = ov.querySelector('img'), msg = ov.querySelector('.cam-msg');
+    const video = ov.querySelector('video'), img = ov.querySelector('img'), msg = ov.querySelector('.cam-msg'), stage = ov.querySelector('.cam-stage');
     const shutter = ov.querySelector('[data-a="shoot"]');
     let shot = null;
 
     let shotAt = null;
     // keep the stream alive for the next person; it is switched off after keepWarmMs of no use
     const stop = () => { if (stream) { warm.stream = stream; warm.facing = facing; release(keepWarmMs); } stream = null; };
-    const finish = (val) => { if (done) return; done = true; stop(); video.srcObject = null; ov.remove(); document.removeEventListener('keydown', onKey); resolve(val); };
+    const finish = (val) => { if (done) return; done = true; stop(); video.srcObject = null; ov.remove(); document.removeEventListener('keydown', onKey); removeEventListener('resize', fit); resolve(val); };
     const onKey = (e) => { if (e.key === 'Escape') finish(null); };
     document.addEventListener('keydown', onKey);
 
+    // make the preview exactly the camera's shape and as big as fits, so what you see = what is saved
+    function fit() {
+      const ar = (video.videoWidth || 3) / (video.videoHeight || 4);
+      const room = innerHeight - (ov.classList.contains('reviewing') ? 330 : 210);
+      const w = Math.max(200, Math.min(ov.clientWidth - 24, 760, room * ar));
+      stage.style.width = w + 'px'; stage.style.height = (w / ar) + 'px'; stage.style.aspectRatio = 'auto';
+    }
+    addEventListener('resize', fit);
     async function start() {
       stop(); shutter.disabled = true; msg.hidden = false; msg.textContent = 'Starting camera…';
       if (!navigator.mediaDevices?.getUserMedia) { msg.textContent = 'This device or browser has no camera access.'; return; }
@@ -60,10 +69,17 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
         clearTimeout(warm.timer);
         const live = warm.stream && warm.facing === facing && warm.stream.getVideoTracks().some((t) => t.readyState === 'live');
         if (!live) { warm.stream?.getTracks().forEach((t) => t.stop()); warm.stream = null; }
-        stream = live ? warm.stream : await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 960 }, height: { ideal: 1280 } }, audio: false });
+        // ask for the camera's natural 4:3 picture (widest view) instead of a cropped portrait one
+        stream = live ? warm.stream : await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
+        // if the camera supports zoom, use its widest setting
+        try {
+          const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities?.();
+          if (cap?.zoom) await tr.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] });
+        } catch { /* not supported */ }
         warm.stream = null;
         if (done) return stop();
         video.srcObject = stream;
+        video.onloadedmetadata = video.onplaying = fit;
         video.classList.toggle('mirror', facing === 'user');
         await video.play();
         msg.hidden = true; shutter.disabled = false;
@@ -77,18 +93,19 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
     function capture() {
       const vw = video.videoWidth, vh = video.videoHeight;
       if (!vw || !vh) return;
-      const c = document.createElement('canvas'); c.width = W; c.height = H;
+      // keep the WHOLE camera picture (no cropping) so face, shoulders and uniform all fit
+      const k = LONG / Math.max(vw, vh), W = Math.round(vw * k), H = Math.round(vh * k);
+      const c = document.createElement('canvas'); c.width = W; c.height = H + STAMP_H;   // the stamp goes BELOW the picture, so it never covers the uniform
       const g = c.getContext('2d');
-      // cover-crop the frame into 3:4 portrait; mirror selfies so it matches what they saw
-      const scale = Math.max(W / vw, H / vh), dw = vw * scale, dh = vh * scale;
       g.save();
-      if (facing === 'user') { g.translate(W, 0); g.scale(-1, 1); }
-      g.drawImage(video, (W - dw) / 2, (H - dh) / 2, dw, dh);
+      if (facing === 'user') { g.translate(W, 0); g.scale(-1, 1); }   // mirror selfies so it matches what they saw
+      g.drawImage(video, 0, 0, W, H);
       g.restore();
       shotAt = new Date();
       drawStamp(g, stamp, shotAt);
       shot = c.toDataURL('image/jpeg', 0.72);
       img.src = shot; img.hidden = false; video.hidden = true;
+      img.onload = () => { const ar = img.naturalWidth / img.naturalHeight, room = innerHeight - 330, w = Math.max(200, Math.min(ov.clientWidth - 24, 760, room * ar)); stage.style.width = w + 'px'; stage.style.height = (w / ar) + 'px'; };
       ov.querySelector('.cam-bar:not([data-review])').hidden = true;
       ov.querySelector('[data-review]').hidden = false;
       ov.querySelector('.cam-confirm').hidden = false; ov.querySelector('.cam-hint').hidden = true; ov.querySelector('.cam-top').hidden = true; ov.classList.add('reviewing');
@@ -101,7 +118,7 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
       if (a === 'shoot') capture();
       if (a === 'flip') { stream?.getTracks().forEach((t) => t.stop()); stream = null; facing = facing === 'user' ? 'environment' : 'user'; try { localStorage.setItem(facingKey, facing); } catch { /* ignore */ } start(); }
       if (a === 'retake') { shot = null; img.hidden = true; video.hidden = false; ov.querySelector('.cam-bar:not([data-review])').hidden = false; ov.querySelector('[data-review]').hidden = true;
-        ov.querySelector('.cam-confirm').hidden = true; ov.querySelector('.cam-hint').hidden = false; ov.querySelector('.cam-top').hidden = false; ov.classList.remove('reviewing'); start(); }
+        ov.querySelector('.cam-confirm').hidden = true; ov.querySelector('.cam-hint').hidden = false; ov.querySelector('.cam-top').hidden = false; ov.classList.remove('reviewing'); fit(); start(); }
       if (a === 'use' && shot) finish({ photo: shot, at: shotAt.toISOString() });
     });
     start();
@@ -109,12 +126,11 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
 }
 
 function drawStamp(g, s, now = new Date()) {
+  const W = g.canvas.width, H = g.canvas.height;
+  g.fillStyle = '#121212'; g.fillRect(0, H - STAMP_H, W, STAMP_H);
   const time = now.toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit' });
   const date = now.toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-  const bandH = 168, y0 = H - bandH;
-  const grad = g.createLinearGradient(0, y0 - 40, 0, H);
-  grad.addColorStop(0, 'rgba(0,0,0,0)'); grad.addColorStop(0.3, 'rgba(0,0,0,.55)'); grad.addColorStop(1, 'rgba(0,0,0,.8)');
-  g.fillStyle = grad; g.fillRect(0, y0 - 40, W, bandH + 40);
+  const y0 = H - STAMP_H - 6;
   g.fillStyle = ACCENT[s.type] || '#9b1c1c'; g.fillRect(18, y0 + 14, 6, 92);
   g.fillStyle = '#fff'; g.textBaseline = 'top';
   g.font = 'bold 54px system-ui, -apple-system, Segoe UI, Roboto, sans-serif';

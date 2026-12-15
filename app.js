@@ -4,7 +4,7 @@
 import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
 
-const VERSION = '1.3';
+const VERSION = '1.4';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -188,7 +188,10 @@ function rememberFace(name, photo) {
   img.onload = () => {
     try {
       const c = document.createElement('canvas'); c.width = 150; c.height = 200;
-      c.getContext('2d').drawImage(img, 0, 0, 150, 200);
+      // the photo has a 150px stamp strip under it: crop a 3:4 head-and-shoulders area from the middle of the picture part
+      const ph = img.naturalHeight - 150 > 50 ? img.naturalHeight - 150 : img.naturalHeight;
+      const sw = Math.min(img.naturalWidth, ph * 0.75), sx = (img.naturalWidth - sw) / 2;
+      c.getContext('2d').drawImage(img, sx, 0, sw, sw / 0.75 > ph ? ph : sw / 0.75, 0, 0, 150, 200);
       const faces = ls.get('faces', {}); faces[name] = c.toDataURL('image/jpeg', 0.6); ls.set('faces', faces);
     } catch { /* ignore */ }
   };
@@ -204,7 +207,7 @@ async function punch(person, type, direct = false) {
     consent[person.name] = new Date().toISOString(); ls.set('consent', consent);
   }
   const shot = await takeStampedPhoto({ stamp: { name: person.name, type, company: roster.company, place: cfg.device },
-    facingKey: 'kiosk_cam', hint: 'Look at the camera · Wear your uniform · Tumingin sa camera' });
+    facingKey: 'kiosk_cam', hint: 'Step back a little so your face AND uniform show · Umatras nang kaunti' });
   if (!shot) { letter = ''; return renderHome(); }   // Cancel → back to the name list
   // the recorded time is the moment the photo was taken (same as the time printed on the photo)
   const rec = { id: uuid(), name: person.name, position: person.position || '', type, ts: shot.at,
