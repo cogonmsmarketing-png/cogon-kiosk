@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#2a1c16">
+  <title>Cogon Meatshop · Memo maker</title>
+  <link rel="icon" href="icon.svg">
+  <style>
+    :root { --bg: #2a1c16; --card: #3a2a24; --txt: #f6ece6; --mut: #c9b4a8; --ok: #2e9d55; --red: #7a1f1f; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    @media (max-width: 600px) { .paper { padding: .35in .3in; font-size: 11pt; } }
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--txt); }
+    header { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .7rem 1rem; border-bottom: 1px solid #ffffff1a; flex-wrap: wrap; }
+    header h1 { font-size: 1.15rem; margin: 0; }
+    header a { color: var(--mut); text-decoration: none; }
+    .wrap { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 1rem; padding: 1rem; align-items: start; }
+    @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } }
+    form { background: var(--card); border-radius: 14px; padding: 1rem; display: grid; gap: .65rem; }
+    label { font-weight: 700; font-size: .9rem; display: grid; gap: .25rem; }
+    label small { font-weight: 400; color: var(--mut); }
+    input, select, textarea { font: inherit; padding: .6rem; border-radius: 9px; border: 1px solid #6b5546; background: #fff; color: #111; width: 100%; }
+    textarea { resize: vertical; }
+    .row { display: flex; gap: .5rem; flex-wrap: wrap; }
+    button { font: inherit; font-weight: 700; border-radius: 11px; padding: .7rem 1rem; border: 0; cursor: pointer; }
+    .primary { background: var(--ok); color: #fff; }
+    .ghost { background: transparent; color: var(--txt); border: 1px solid #ffffff40; }
+    .note { color: var(--mut); font-size: .85rem; margin: 0; }
+    .offense { background: #5a3a12; border-radius: 9px; padding: .5rem .7rem; font-size: .9rem; }
+    .paperbox { overflow: auto; }
+    .tools { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: .6rem; align-items: center; }
+    /* the memo paper (A4) */
+    .paper { background: #fff; color: #111; width: 210mm; max-width: 100%; min-height: 297mm; margin: 0 auto; padding: 18mm 20mm;
+      font-family: Georgia, "Times New Roman", serif; font-size: 12pt; line-height: 1.5; box-shadow: 0 6px 30px #0007; border-radius: 4px; }
+    .paper .lh { text-align: center; border-bottom: 2px solid #7a1f1f; padding-bottom: .5rem; margin-bottom: 1rem; }
+    .paper .lh img { height: 22mm; max-width: 100%; display: block; margin: 0 auto .2rem; }
+    .paper .lh b { font-size: 16pt; letter-spacing: .04em; color: #7a1f1f; }
+    .paper .lh div { font-size: 10pt; color: #444; font-family: system-ui, sans-serif; }
+    .paper h2 { text-align: center; font-size: 15pt; letter-spacing: .08em; margin: .6rem 0 1rem; }
+    .paper table.meta { border-collapse: collapse; margin-bottom: .8rem; }
+    .paper table.meta td { padding: .1rem .6rem .1rem 0; vertical-align: top; }
+    .paper table.meta td:first-child { font-weight: 700; width: 5.5em; }
+    .paper hr { border: 0; border-top: 1px solid #999; margin: .8rem 0; }
+    .paper p { margin: 0 0 .7rem; text-align: justify; }
+    .paper .facts { margin: 0 0 .8rem 1.4em; }
+    .paper .facts div { margin-bottom: .2rem; }
+    .paper .sig { display: flex; justify-content: space-between; gap: 2rem; margin-top: 2.2rem; flex-wrap: wrap; }
+    .paper .sig > div { min-width: 2.6in; }
+    .paper .line { border-top: 1px solid #111; margin-top: 2.6rem; padding-top: .2rem; }
+    .paper .small { font-size: 10pt; color: #333; }
+    .paper [contenteditable="true"] { outline: 2px dashed #e0a100; outline-offset: 3px; }
+    .blank { background: #fff3c4; }
+    #toast { position: fixed; left: 50%; top: 1rem; transform: translateX(-50%); background: #111; color: #fff; padding: .6rem 1rem; border-radius: 10px; display: none; z-index: 9; }
+    @media print {
+      @page { size: A4; margin: 0; }
+      body { background: #fff; }
+      header, form, .tools, #toast { display: none !important; }
+      .wrap { display: block; padding: 0; }
+      .paper { box-shadow: none; border-radius: 0; width: auto; min-height: auto; margin: 0; padding: 18mm 20mm; }
+      .paper [contenteditable] { outline: none; }
+      .blank { background: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>📄 Memo maker <small style="font-weight:400;color:var(--mut)">· works offline</small></h1>
+    <a href="./">← Back to kiosk</a>
+  </header>
+  <div class="wrap">
+    <form id="f" autocomplete="off">
+      <label>Memo type <select id="type"></select></label>
+      <label>Employee <input id="name" list="staff" placeholder="Type or pick a name"></label>
+      <datalist id="staff"></datalist>
+      <label>Position <input id="pos" placeholder="e.g. Butcher"></label>
+      <label>Violation / subject <select id="viol"></select></label>
+      <input id="viol2" placeholder="Or write it here (used instead of the list)">
+      <label>Date of incident <input id="inc" type="date"></label>
+      <label>Details — what happened <textarea id="det" rows="3" placeholder="e.g. Arrived 8:05 AM; shift starts 7:30 AM."></textarea></label>
+      <label>Penalty / sanction <small>(optional)</small><input id="san" placeholder="e.g. 1-day suspension without pay on Jan 5"></label>
+      <label>Reply due <small>(NTE only — at least 5 calendar days)</small><input id="due" type="date"></label>
+      <label>Issued by <input id="by" placeholder="Your name, position"></label>
+      <div id="off" class="offense" hidden></div>
+      <details>
+        <summary class="note">Letterhead (logo, address)</summary>
+        <label><span><input id="logo" type="checkbox" style="width:auto" checked> Show the logo</span></label>
+        <label>Company <input id="co"></label>
+        <label>Address line <input id="addr"></label>
+      </details>
+    </form>
+    <div class="paperbox">
+      <div class="tools">
+        <button class="primary" id="print" type="button">🖨 Print / Save PDF</button>
+        <button class="ghost" id="save" type="button">💾 Save to Memo Log</button>
+        <button class="ghost" id="edit" type="button">✏️ Edit wording</button>
+        <button class="ghost" id="clear" type="button">New memo</button>
+        <span class="note" id="status"></span>
+      </div>
+      <div class="paper" id="paper"></div>
+    </div>
+  </div>
+  <div id="toast"></div>
+  <script type="module" src="memo.js"></script>
+</body>
+</html>

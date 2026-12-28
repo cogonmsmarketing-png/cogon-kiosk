@@ -5,7 +5,7 @@ import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
 import { qrCanvas } from './qr.js';
 
-const VERSION = '1.7';
+const VERSION = '2.1';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -149,14 +149,32 @@ function renderCode() {
 // ---------------- group time out (company devices only) ----------------
 const hhmm = (ts) => fmt(ts, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const groupFrom = () => ls.get('groupFrom', '20:30');
-const stillIn = () => roster.staff.filter((p) => { const l = lastToday(p.name); return l && l.type !== 'out'; });
-function renderGroup(sel = new Set()) {
+// who can do each group action right now (based on their last punch today)
+const GROUP_OK = { break_out: ['in', 'break_in'], break_in: ['break_out'], out: ['in', 'break_in', 'break_out'] };
+const GROUP_TL = { break_out: 'Sabay-sabay na break', break_in: 'Sabay-sabay na balik', out: 'Sabay-sabay na uwi' };
+const groupTypes = () => ['break_out', 'break_in', ...(hhmm(Date.now()) >= groupFrom() ? ['out'] : [])];
+const eligible = (type) => roster.staff.filter((p) => GROUP_OK[type].includes(lastToday(p.name)?.type));
+function renderGroupMenu() {
   clearTimeout(homeTimer);
-  const list = stillIn().sort((a, b) => a.name.localeCompare(b.name));
+  const opts = groupTypes().map((t) => ({ t, n: eligible(t).length }));
+  app.innerHTML = shell(`<main class="center">
+    <h1>👥 Group · Sabay-sabay</h1>
+    <p class="sub">One photo for several staff. Choose what the group is doing.</p>
+    <div class="acts">${opts.map(({ t, n }) => `<button class="act ${t}" data-t="${t}" ${n ? '' : 'disabled'}>${ICON[t]} Group ${LABEL[t]}<small>${n} staff can</small></button>`).join('')}</div>
+    <button class="ghost" id="back">← Back</button>
+  </main>`, { bar: false });
+  tick();
+  $('#back').onclick = renderHome;
+  app.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => renderGroup(b.dataset.t));
+  goHome(60000);
+}
+function renderGroup(type = 'out', sel = new Set()) {
+  clearTimeout(homeTimer);
+  const list = eligible(type).sort((a, b) => a.name.localeCompare(b.name));
   app.innerHTML = shell(`<main>
-    <h1>👥 Group Time Out <small>· Sabay-sabay na uwi</small></h1>
-    <p class="sub">Tap everyone who is in the group photo. Only staff still clocked in today are shown.</p>
-    <div class="names">${list.map((p) => `<button class="name pick ${sel.has(p.name) ? 'on' : ''}" data-n="${esc(p.name)}"><span class="av" style="background:${colorFor(p.name)}">${sel.has(p.name) ? '✓' : esc(initials(p.name))}</span><span class="nm">${esc(p.name)}<small>${esc(p.position || '')}</small></span></button>`).join('') || '<p class="hint">Nobody is clocked in right now.</p>'}</div>
+    <h1>👥 Group ${LABEL[type]} <small>· ${GROUP_TL[type]}</small></h1>
+    <p class="sub">Tap everyone who is in the group photo. Only staff who can ${LABEL[type]} right now are shown.</p>
+    <div class="names">${list.map((p) => `<button class="name pick ${sel.has(p.name) ? 'on' : ''}" data-n="${esc(p.name)}"><span class="av" style="background:${colorFor(p.name)}">${sel.has(p.name) ? '✓' : esc(initials(p.name))}</span><span class="nm">${esc(p.name)}<small>${esc(p.position || '')}</small></span></button>`).join('') || '<p class="hint">Nobody can do this right now.</p>'}</div>
     <div class="row">
       <button class="ghost" id="all">${sel.size === list.length && list.length ? 'Clear all' : 'Select all'}</button>
       <button class="ghost" id="back">Cancel</button>
@@ -164,29 +182,29 @@ function renderGroup(sel = new Set()) {
     </div>
   </main>`, { bar: false });
   tick();
-  app.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => { const n = b.dataset.n; sel.has(n) ? sel.delete(n) : sel.add(n); renderGroup(sel); });
-  $('#all').onclick = () => renderGroup(sel.size === list.length ? new Set() : new Set(list.map((p) => p.name)));
-  $('#back').onclick = renderHome;
-  $('#go').onclick = () => groupShot(list.filter((p) => sel.has(p.name)));
+  app.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => { const n = b.dataset.n; sel.has(n) ? sel.delete(n) : sel.add(n); renderGroup(type, sel); });
+  $('#all').onclick = () => renderGroup(type, sel.size === list.length ? new Set() : new Set(list.map((p) => p.name)));
+  $('#back').onclick = renderGroupMenu;
+  $('#go').onclick = () => groupShot(list.filter((p) => sel.has(p.name)), type);
   goHome(120000);
 }
-async function groupShot(people) {
+async function groupShot(people, type = 'out') {
   const where = geo.check();
   if (!where.ok) return renderBlocked({ name: `${people.length} staff` }, where);
-  const shot = await takeStampedPhoto({ stamp: { name: `Group Time Out · ${people.length} staff`, type: 'out', company: roster.company, place: cfg.device },
+  const shot = await takeStampedPhoto({ stamp: { name: `Group ${LABEL[type]} · ${people.length} staff`, type, company: roster.company, place: cfg.device },
     facingKey: 'kiosk_cam', hint: 'Fit everyone in the photo · Dapat kita lahat' });
-  if (!shot) return renderGroup(new Set(people.map((p) => p.name)));
+  if (!shot) return renderGroup(type, new Set(people.map((p) => p.name)));
   app.innerHTML = shell(`<main class="center">
     <img class="grpimg" src="${shot.photo}" alt="">
     <p class="isyou">Is everyone in the photo? · Nandito ba lahat?</p>
     <div class="grplist">${people.map((p) => `<span>${esc(p.name)}</span>`).join('')}</div>
-    <div class="row"><button class="ghost" id="no">✕ Cancel</button><button class="primary" id="ok">✓ Confirm Time Out (${people.length})</button></div>
+    <div class="row"><button class="ghost" id="no">✕ Cancel</button><button class="primary" id="ok">✓ Confirm ${LABEL[type]} (${people.length})</button></div>
   </main>`, { bar: false });
   tick();
-  $('#no').onclick = () => renderGroup(new Set(people.map((p) => p.name)));
+  $('#no').onclick = () => renderGroup(type, new Set(people.map((p) => p.name)));
   $('#ok').onclick = async (e) => {
     e.currentTarget.disabled = true;
-    const recs = people.map((p) => ({ id: uuid(), name: p.name, position: p.position || '', type: 'out', ts: shot.at, device: cfg.device,
+    const recs = people.map((p) => ({ id: uuid(), name: p.name, position: p.position || '', type, ts: shot.at, device: cfg.device,
       photo: shot.photo, consent_at: ls.get('consent', {})[p.name] || '', gps: ['👥 Group photo', where.note].filter(Boolean).join(' · '), synced: false }));
     try { await db.putMany(recs); } catch (err) { alert('Could not save on this tablet (storage full?). Tell the admin.\n' + err.message); return renderHome(); }
     punches.push(...recs);
@@ -195,7 +213,7 @@ async function groupShot(people) {
     setTimeout(autoSend, 2500);
     app.innerHTML = shell(`<main class="center done approved">
       <div class="check">✓</div>
-      <h2 class="atype out">${ICON.out} ${LABEL.out} · ${recs.length} staff</h2>
+      <h2 class="atype ${type}">${ICON[type]} ${LABEL[type]} · ${recs.length} staff</h2>
       <div class="grplist">${people.map((p) => `<span>${esc(p.name)}</span>`).join('')}</div>
     </main>`, { bar: false });
     tick();
@@ -273,7 +291,7 @@ async function callSheet(body, timeoutMs = 60000) {
 }
 async function fetchRoster() {
   const j = await callSheet({ action: 'roster' }, 30000);
-  roster = { company: j.company || 'Cogon Meatshop', staff: j.staff || [], qr_required: !!j.qr_required, fetched_at: new Date().toISOString() };
+  roster = { company: j.company || 'Cogon Meatshop', staff: j.staff || [], qr_required: !!j.qr_required, memo_types: j.memo_types || null, violations: j.violations || null, fetched_at: new Date().toISOString() };
   ls.set('roster', roster);
   return roster;
 }
@@ -324,9 +342,9 @@ function renderHome() {
         <span class="nm">${esc(s.name)}<small>${esc(s.position || '')}${l ? ` · ${ICON[l.type]} ${LABEL[l.type]} ${timeStr(l.ts)}` : ''}</small></span></button>`;
     }).join('')}</div>`;
   } else list = `<p class="hint">👆 Tap the <b>first letter of your name</b>.<br>Pindutin ang <b>unang letra</b> ng pangalan mo.</p>`;
-  const showGroup = hhmm(Date.now()) >= groupFrom() && stillIn().length > 0;
+  const showGroup = !cfg.owner && groupTypes().some((t) => eligible(t).length);
   const extras = (showGroup || roster.qr_required) ? `<div class="extras">
-    ${showGroup ? '<button class="grpbtn" id="grp">👥 Group Time Out</button>' : ''}
+    ${showGroup ? '<button class="grpbtn" id="grp">👥 Group · Sabay-sabay</button>' : ''}
     ${roster.qr_required ? '<button class="ghost" id="code">📲 Staff phone code</button>' : ''}</div>` : '';
   app.innerHTML = shell(`<main>
     ${extras}
@@ -335,7 +353,7 @@ function renderHome() {
     ${list}
   </main>`);
   tick(); wireBar();
-  $('#grp')?.addEventListener('click', () => renderGroup());
+  $('#grp')?.addEventListener('click', renderGroupMenu);
   $('#code')?.addEventListener('click', renderCode);
   app.querySelectorAll('[data-l]').forEach((b) => b.onclick = () => { letter = letter === b.dataset.l ? '' : b.dataset.l; renderHome(); goHome(60000); });
   app.querySelectorAll('[data-name]').forEach((b) => b.onclick = () => renderAction(roster.staff.find((s) => s.name === b.dataset.name)));
@@ -665,7 +683,9 @@ function renderMenu() {
       <button id="m-backup">💾 Download backup (CSV + photos)<small>For when the internet is down for days. Import it from the sheet's ⏱ Attendance menu.</small></button>
       <button id="m-geo">📍 Shop location lock: <b>${geo.cfg().on ? 'ON' : 'OFF'}</b><small>Only allow clock-in inside the shop (GPS)</small></button>
       <button id="m-join">📲 Set up a staff phone (QR)<small>Staff scans a QR code with their phone camera. No typing.</small></button>
-      ${cfg.owner ? '' : `<button id="m-grp">👥 Group Time Out shows from: <b>${esc(groupFrom())}</b><small>24-hour time. Tap to change.</small></button>`}
+      ${cfg.owner ? '' : `<button id="m-grp">👥 Group Time Out allowed from: <b>${esc(groupFrom())}</b><small>24-hour time. Tap to change.</small></button>`}
+      ${cfg.owner ? '' : `<button id="m-qr">📲 Staff phone QR scan: <b>${roster.qr_required ? 'ON' : 'OFF'}</b><small>When ON, staff phones must scan this tablet's code. Needs internet to change.</small></button>
+      <button id="m-memo">📄 Memo maker (NTE, warnings, memos)<small>Fill in, see the memo, print or save as PDF. Works offline.</small></button>`}
       <button id="m-mine">👤 My phone mode: <b>${cfg.owner ? esc(cfg.owner) : 'OFF (shared kiosk)'}</b><small>Lock this device to one person's name</small></button>
       <button id="m-setup">🔧 Settings<small>Sync link, sync code, device name, admin PIN</small></button>
       <button id="m-full">⛶ Full screen</button>
@@ -677,8 +697,20 @@ function renderMenu() {
   $('#m-back').onclick = renderHome;
   $('#m-saved').onclick = renderSaved;
   $('#m-geo').onclick = renderGeo;
+  $('#m-qr')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget, want = !roster.qr_required;
+    if (want && !confirm('Turn ON the QR scan?\n\nStaff phones will need to scan the code on this tablet before every clock-in. They pick up the change the next time they are online.')) return;
+    btn.disabled = true; btn.querySelector('b').textContent = 'saving…';
+    try {
+      const j = await callSheet({ action: 'setqr', on: want }, 30000);
+      roster = { ...roster, qr_required: !!j.qr_required }; ls.set('roster', roster);
+      toast(j.qr_required ? 'QR scan is ON ✓' : 'QR scan is OFF ✓', 'ok');
+    } catch (err) { toast(err.message.includes('Unknown action') ? 'Update the sheet script first (Attendance-Sync-Code.gs).' : err.message, 'err'); }
+    renderMenu();
+  });
+  $('#m-memo')?.addEventListener('click', () => { location.href = 'memo.html'; });
   $('#m-grp')?.addEventListener('click', () => {
-    const v = prompt('Show the Group Time Out button from what time? (24-hour, e.g. 20:30)', groupFrom());
+    const v = prompt('Allow Group Time Out from what time? (24-hour, e.g. 20:30)', groupFrom());
     if (v === null) return;
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v.trim())) return toast('Use 24-hour time like 20:30', 'err');
     ls.set('groupFrom', v.trim()); renderMenu();
