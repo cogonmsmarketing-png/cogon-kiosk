@@ -5,7 +5,7 @@ import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
 import { qrCanvas } from './qr.js';
 
-const VERSION = '1.6';
+const VERSION = '1.7';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -60,6 +60,149 @@ const geo = {
     return d <= g.radius + slack ? { ok: true, note: `Inside · ${d} m` } : { ok: false, why: 'outside', d, note: `OUTSIDE · ${d} m` };
   },
 };
+// ---------------- tablet code: a QR on the company tablet that changes every minute ----------------
+// The tablet signs "minute number" with a private key that never leaves the tablet. Staff phones get only the
+// matching public key (in their setup QR), so they can CHECK a code offline but can never MAKE one.
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (t) => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), (ch) => ch.charCodeAt(0));
+const EC = { name: 'ECDSA', namedCurve: 'P-256' }, SIG = { name: 'ECDSA', hash: 'SHA-256' };
+const minuteNow = () => Math.floor(Date.now() / 60000);
+const codeMsg = (m) => new TextEncoder().encode('cogon-ck|' + m);
+async function tabletKey() {
+  let k = ls.get('signkey', null);
+  if (!k) {
+    const kp = await crypto.subtle.generateKey(EC, true, ['sign', 'verify']);
+    k = { priv: await crypto.subtle.exportKey('jwk', kp.privateKey), pub: b64u(await crypto.subtle.exportKey('raw', kp.publicKey)) };
+    ls.set('signkey', k);
+  }
+  return k;
+}
+async function makeCode() {
+  const k = await tabletKey(), m = minuteNow();
+  const key = await crypto.subtle.importKey('jwk', k.priv, EC, false, ['sign']);
+  return `CK1.${m}.${b64u(await crypto.subtle.sign(SIG, key, codeMsg(m)))}`;
+}
+async function checkCode(text) {   // '' = good, otherwise the reason
+  const m = /^CK1\.(\d+)\.([\w-]+)$/.exec(String(text || '').trim());
+  if (!m) return 'That is not the shop tablet code';
+  if (Math.abs(+m[1] - minuteNow()) > 2) return 'Old code. Scan the code on the tablet screen now.';
+  if (!cfg.tabletKey) return 'This phone is not linked to the tablet. Ask the admin to set it up again.';
+  try {
+    const key = await crypto.subtle.importKey('raw', unb64u(cfg.tabletKey), EC, false, ['verify']);
+    return (await crypto.subtle.verify(SIG, key, unb64u(m[2]), codeMsg(m[1]))) ? '' : 'Wrong code';
+  } catch { return 'Wrong code'; }
+}
+// staff phone: open the back camera and wait for a valid tablet code
+function scanTabletCode() {
+  return new Promise(async (resolve) => {
+    if (!('BarcodeDetector' in window)) { alert('This phone cannot scan codes. Please clock in on the shop tablet.'); return resolve(null); }
+    const ov = document.createElement('div');
+    ov.className = 'scan-ov';
+    ov.innerHTML = `<p class="scan-t">📲 Scan the code on the shop tablet<br><small>Itutok ang camera sa QR ng tablet</small></p>
+      <video playsinline muted autoplay></video><p class="scan-msg"></p><button class="ghost">✕ Cancel</button>`;
+    document.body.appendChild(ov);
+    let stream = null, done = false, t = 0;
+    const finish = (v) => { if (done) return; done = true; clearTimeout(t); stream?.getTracks().forEach((x) => x.stop()); ov.remove(); resolve(v); };
+    ov.querySelector('button').onclick = () => finish(null);
+    setTimeout(() => finish(null), 90000);
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }); }
+    catch { alert('Camera is blocked. Allow the camera for this site.'); return finish(null); }
+    const v = ov.querySelector('video'); v.srcObject = stream; v.play().catch(() => {});
+    const det = new BarcodeDetector({ formats: ['qr_code'] });
+    const loop = async () => {
+      if (done) return;
+      try {
+        for (const c of await det.detect(v)) {
+          const err = await checkCode(c.rawValue);
+          if (!err) return finish(c.rawValue);
+          ov.querySelector('.scan-msg').textContent = '⚠ ' + err;
+        }
+      } catch { /* keep trying */ }
+      t = setTimeout(loop, 250);
+    };
+    loop();
+  });
+}
+// company tablet: show the changing code full screen
+function renderCode() {
+  clearTimeout(homeTimer);
+  app.innerHTML = shell(`<main class="center">
+    <h1>📲 Staff phone code</h1>
+    <p class="sub">Staff: tap Time In on your phone, then point it here. · Itutok ang phone dito.</p>
+    <div id="qr" class="qrbox"></div>
+    <p class="sub" id="cd"></p>
+    <button class="primary" id="back">← Back</button>
+  </main>`, { bar: false });
+  tick();
+  let shown = -1;
+  const draw = async () => {
+    if (!$('#qr')) return clearInterval(iv);
+    const m = minuteNow();
+    if (m !== shown) { shown = m; const c = qrCanvas(await makeCode(), 8); c.style.maxWidth = 'min(80vw, 440px)'; c.style.height = 'auto'; $('#qr').replaceChildren(c); }
+    $('#cd').textContent = `Changes in ${60 - new Date().getSeconds()} s`;
+  };
+  const iv = setInterval(draw, 1000); draw();
+  $('#back').onclick = () => { clearInterval(iv); renderHome(); };
+  goHome(5 * 60000);
+}
+
+// ---------------- group time out (company devices only) ----------------
+const hhmm = (ts) => fmt(ts, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const groupFrom = () => ls.get('groupFrom', '20:30');
+const stillIn = () => roster.staff.filter((p) => { const l = lastToday(p.name); return l && l.type !== 'out'; });
+function renderGroup(sel = new Set()) {
+  clearTimeout(homeTimer);
+  const list = stillIn().sort((a, b) => a.name.localeCompare(b.name));
+  app.innerHTML = shell(`<main>
+    <h1>👥 Group Time Out <small>· Sabay-sabay na uwi</small></h1>
+    <p class="sub">Tap everyone who is in the group photo. Only staff still clocked in today are shown.</p>
+    <div class="names">${list.map((p) => `<button class="name pick ${sel.has(p.name) ? 'on' : ''}" data-n="${esc(p.name)}"><span class="av" style="background:${colorFor(p.name)}">${sel.has(p.name) ? '✓' : esc(initials(p.name))}</span><span class="nm">${esc(p.name)}<small>${esc(p.position || '')}</small></span></button>`).join('') || '<p class="hint">Nobody is clocked in right now.</p>'}</div>
+    <div class="row">
+      <button class="ghost" id="all">${sel.size === list.length && list.length ? 'Clear all' : 'Select all'}</button>
+      <button class="ghost" id="back">Cancel</button>
+      <button class="primary" id="go" ${sel.size ? '' : 'disabled'}>📷 Take group photo (${sel.size})</button>
+    </div>
+  </main>`, { bar: false });
+  tick();
+  app.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => { const n = b.dataset.n; sel.has(n) ? sel.delete(n) : sel.add(n); renderGroup(sel); });
+  $('#all').onclick = () => renderGroup(sel.size === list.length ? new Set() : new Set(list.map((p) => p.name)));
+  $('#back').onclick = renderHome;
+  $('#go').onclick = () => groupShot(list.filter((p) => sel.has(p.name)));
+  goHome(120000);
+}
+async function groupShot(people) {
+  const where = geo.check();
+  if (!where.ok) return renderBlocked({ name: `${people.length} staff` }, where);
+  const shot = await takeStampedPhoto({ stamp: { name: `Group Time Out · ${people.length} staff`, type: 'out', company: roster.company, place: cfg.device },
+    facingKey: 'kiosk_cam', hint: 'Fit everyone in the photo · Dapat kita lahat' });
+  if (!shot) return renderGroup(new Set(people.map((p) => p.name)));
+  app.innerHTML = shell(`<main class="center">
+    <img class="grpimg" src="${shot.photo}" alt="">
+    <p class="isyou">Is everyone in the photo? · Nandito ba lahat?</p>
+    <div class="grplist">${people.map((p) => `<span>${esc(p.name)}</span>`).join('')}</div>
+    <div class="row"><button class="ghost" id="no">✕ Cancel</button><button class="primary" id="ok">✓ Confirm Time Out (${people.length})</button></div>
+  </main>`, { bar: false });
+  tick();
+  $('#no').onclick = () => renderGroup(new Set(people.map((p) => p.name)));
+  $('#ok').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    const recs = people.map((p) => ({ id: uuid(), name: p.name, position: p.position || '', type: 'out', ts: shot.at, device: cfg.device,
+      photo: shot.photo, consent_at: ls.get('consent', {})[p.name] || '', gps: ['👥 Group photo', where.note].filter(Boolean).join(' · '), synced: false }));
+    try { await db.putMany(recs); } catch (err) { alert('Could not save on this tablet (storage full?). Tell the admin.\n' + err.message); return renderHome(); }
+    punches.push(...recs);
+    beep();
+    if (ls.get('gallery', true)) saveToGallery(recs[0]);
+    setTimeout(autoSend, 2500);
+    app.innerHTML = shell(`<main class="center done approved">
+      <div class="check">✓</div>
+      <h2 class="atype out">${ICON.out} ${LABEL.out} · ${recs.length} staff</h2>
+      <div class="grplist">${people.map((p) => `<span>${esc(p.name)}</span>`).join('')}</div>
+    </main>`, { bar: false });
+    tick();
+    app.querySelector('.done').onclick = renderHome;
+    goHome(4000);
+  };
+}
 const COLORS = ['#b83232', '#2f855a', '#2b6cb0', '#b7791f', '#6b46c1', '#c05621', '#2c7a7b', '#97266d'];
 const colorFor = (n) => COLORS[[...String(n)].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
 function toast(msg, kind = '') {
@@ -130,7 +273,7 @@ async function callSheet(body, timeoutMs = 60000) {
 }
 async function fetchRoster() {
   const j = await callSheet({ action: 'roster' }, 30000);
-  roster = { company: j.company || 'Cogon Meatshop', staff: j.staff || [], fetched_at: new Date().toISOString() };
+  roster = { company: j.company || 'Cogon Meatshop', staff: j.staff || [], qr_required: !!j.qr_required, fetched_at: new Date().toISOString() };
   ls.set('roster', roster);
   return roster;
 }
@@ -181,12 +324,19 @@ function renderHome() {
         <span class="nm">${esc(s.name)}<small>${esc(s.position || '')}${l ? ` · ${ICON[l.type]} ${LABEL[l.type]} ${timeStr(l.ts)}` : ''}</small></span></button>`;
     }).join('')}</div>`;
   } else list = `<p class="hint">👆 Tap the <b>first letter of your name</b>.<br>Pindutin ang <b>unang letra</b> ng pangalan mo.</p>`;
+  const showGroup = hhmm(Date.now()) >= groupFrom() && stillIn().length > 0;
+  const extras = (showGroup || roster.qr_required) ? `<div class="extras">
+    ${showGroup ? '<button class="grpbtn" id="grp">👥 Group Time Out</button>' : ''}
+    ${roster.qr_required ? '<button class="ghost" id="code">📲 Staff phone code</button>' : ''}</div>` : '';
   app.innerHTML = shell(`<main>
+    ${extras}
     <h1>🙋 Find your name <small>· Hanapin ang pangalan mo</small></h1>
     <div class="letters">${AZ.map((l) => `<button data-l="${l}" class="${letter === l ? 'on' : ''}" ${have.has(l) ? '' : 'disabled'}>${l}</button>`).join('')}</div>
     ${list}
   </main>`);
   tick(); wireBar();
+  $('#grp')?.addEventListener('click', () => renderGroup());
+  $('#code')?.addEventListener('click', renderCode);
   app.querySelectorAll('[data-l]').forEach((b) => b.onclick = () => { letter = letter === b.dataset.l ? '' : b.dataset.l; renderHome(); goHome(60000); });
   app.querySelectorAll('[data-name]').forEach((b) => b.onclick = () => renderAction(roster.staff.find((s) => s.name === b.dataset.name)));
 }
@@ -238,6 +388,11 @@ async function punch(person, type, direct = false) {
   clearTimeout(homeTimer);
   const where = geo.check();
   if (!where.ok) return renderBlocked(person, where);
+  let qrNote = '';
+  if (cfg.owner && roster.qr_required) {        // staff phone: prove you're at the shop tablet
+    if (!(await scanTabletCode())) return renderHome();
+    qrNote = 'QR ✓';
+  }
   const consent = ls.get('consent', {});
   if (!consent[person.name]) {
     const ok = await consentNotice({ company: roster.company, name: person.name });
@@ -249,7 +404,7 @@ async function punch(person, type, direct = false) {
   if (!shot) { letter = ''; return renderHome(); }   // Cancel → back to the name list
   // the recorded time is the moment the photo was taken (same as the time printed on the photo)
   const rec = { id: uuid(), name: person.name, position: person.position || '', type, ts: shot.at,
-    device: cfg.device, photo: shot.photo, consent_at: consent[person.name], gps: geo.check().note || where.note, synced: false };
+    device: cfg.device, photo: shot.photo, consent_at: consent[person.name], gps: [geo.check().note || where.note, qrNote].filter(Boolean).join(' · '), synced: false };
   try { await db.put(rec); } catch (e) {
     alert('Could not save on this tablet (storage full?). Tell the admin.\n' + e.message);
     return renderHome();
@@ -444,13 +599,13 @@ function pickStaff(title, then, allowOff = false) {
 }
 // One QR = everything a staff phone needs (sync link, code, PIN, shop location, owner name).
 // The part after # never leaves the phone (GitHub never sees it).
-function joinLink(owner) {
-  const data = { u: cfg.url, c: cfg.code, p: cfg.pin, o: owner, g: geo.cfg() };
+async function joinLink(owner) {
+  const data = { u: cfg.url, c: cfg.code, p: cfg.pin, o: owner, g: geo.cfg(), k: (await tabletKey()).pub };
   const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(data)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return location.origin + location.pathname + '#join=' + b64;
 }
-function renderJoinQr(owner) {
-  const link = joinLink(owner);
+async function renderJoinQr(owner) {
+  const link = await joinLink(owner);
   app.innerHTML = shell(`<main class="center">
     <h1>📲 ${esc(owner)}</h1>
     <p class="sub">On ${esc(owner.split(' ')[0])}'s phone: open the <b>Camera</b> (or Google Lens), point it here, tap the link, then tap <b>Set up</b>. Use <b>Chrome</b>.</p>
@@ -481,7 +636,7 @@ function renderJoin(j) {
   $('#j-no').onclick = () => (cfg ? renderHome() : renderSetup());
   $('#j-ok').onclick = async (e) => {
     const btn = e.currentTarget; btn.disabled = true; $('#j-msg').textContent = 'Connecting…';
-    cfg = { url: j.u, code: j.c, pin: j.p, device: j.o.split(' ')[0] + "'s phone", owner: j.o };
+    cfg = { url: j.u, code: j.c, pin: j.p, device: j.o.split(' ')[0] + "'s phone", owner: j.o, tabletKey: j.k || '' };
     ls.set('cfg', cfg);
     ls.set('gallery', false);                          // don't fill staff phones' storage
     if (j.g && j.g.lat != null) ls.set('geo', j.g);
@@ -510,6 +665,7 @@ function renderMenu() {
       <button id="m-backup">💾 Download backup (CSV + photos)<small>For when the internet is down for days. Import it from the sheet's ⏱ Attendance menu.</small></button>
       <button id="m-geo">📍 Shop location lock: <b>${geo.cfg().on ? 'ON' : 'OFF'}</b><small>Only allow clock-in inside the shop (GPS)</small></button>
       <button id="m-join">📲 Set up a staff phone (QR)<small>Staff scans a QR code with their phone camera. No typing.</small></button>
+      ${cfg.owner ? '' : `<button id="m-grp">👥 Group Time Out shows from: <b>${esc(groupFrom())}</b><small>24-hour time. Tap to change.</small></button>`}
       <button id="m-mine">👤 My phone mode: <b>${cfg.owner ? esc(cfg.owner) : 'OFF (shared kiosk)'}</b><small>Lock this device to one person's name</small></button>
       <button id="m-setup">🔧 Settings<small>Sync link, sync code, device name, admin PIN</small></button>
       <button id="m-full">⛶ Full screen</button>
@@ -521,6 +677,12 @@ function renderMenu() {
   $('#m-back').onclick = renderHome;
   $('#m-saved').onclick = renderSaved;
   $('#m-geo').onclick = renderGeo;
+  $('#m-grp')?.addEventListener('click', () => {
+    const v = prompt('Show the Group Time Out button from what time? (24-hour, e.g. 20:30)', groupFrom());
+    if (v === null) return;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v.trim())) return toast('Use 24-hour time like 20:30', 'err');
+    ls.set('groupFrom', v.trim()); renderMenu();
+  });
   $('#m-join').onclick = () => pickStaff('📲 Whose phone is this for?', renderJoinQr);
   $('#m-mine').onclick = () => pickStaff('👤 Lock this device to…', (name) => { cfg = { ...cfg, owner: name || undefined }; if (!name) delete cfg.owner; ls.set('cfg', cfg); if (name) ls.set('gallery', false); toast(name ? `This device now shows only ${name}` : 'Shared kiosk mode ✓', 'ok'); renderMenu(); }, true);
   $('#m-setup').onclick = () => renderSetup(true);
@@ -620,5 +782,5 @@ function renderSetup(editing = false) {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
   // keep the staff list fresh when online (quietly, at most every 6 hours)
   setTimeout(autoSend, 3000);
-  if (cfg && navigator.onLine && Date.now() - Date.parse(roster.fetched_at || 0) > 6 * 3600e3) fetchRoster().then(() => { if (!letter) renderHome(); }).catch(() => {});
+  if (cfg && navigator.onLine && Date.now() - Date.parse(roster.fetched_at || 0) > (cfg?.owner ? 1 : 6) * 3600e3) fetchRoster().then(() => { if (!letter) renderHome(); }).catch(() => {});
 })();

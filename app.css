@@ -114,3 +114,15 @@ h2 { margin: .3rem 0; }
 
 .qrbox { background: #fff; padding: 10px; border-radius: 12px; margin: .8rem auto; display: inline-block; }
 .qrbox canvas { display: block; image-rendering: pixelated; }
+
+/* group time out + tablet code */
+.extras { display: flex; gap: .6rem; flex-wrap: wrap; margin-bottom: .6rem; }
+.grpbtn { background: #7a1f1f; color: #fff; font-weight: 800; font-size: 1.15rem; padding: .9rem 1.2rem; border-radius: 14px; border: 0; }
+.name.pick.on { outline: 3px solid var(--ok); }
+.name.pick.on .av { background: var(--ok) !important; }
+.grpimg { max-width: min(92vw, 640px); max-height: 45vh; border-radius: 12px; }
+.grplist { display: flex; flex-wrap: wrap; gap: .4rem; justify-content: center; margin: .6rem 0 1rem; }
+.grplist span { background: #3a2a24; padding: .35rem .7rem; border-radius: 999px; font-size: .95rem; }
+.scan-ov { position: fixed; inset: 0; background: #000; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .8rem; padding: 1rem; color: #fff; text-align: center; }
+.scan-ov video { width: min(92vw, 480px); aspect-ratio: 1; object-fit: cover; border-radius: 16px; border: 3px solid #fff4; }
+.scan-msg { color: #ffb4b4; min-height: 1.2em; }

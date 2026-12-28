@@ -81,7 +81,10 @@ export function takeStampedPhoto({ stamp, facing = 'user', facingKey = 'cam_faci
         video.srcObject = stream;
         video.onloadedmetadata = video.onplaying = fit;
         video.classList.toggle('mirror', facing === 'user');
-        await video.play();
+        // some phones never "finish" play() right after another camera was used: don't wait forever
+        await Promise.race([video.play().catch(() => {}), new Promise((r) => setTimeout(r, 2500))]);
+        if (!video.videoWidth) await new Promise((r) => { video.addEventListener('loadeddata', r, { once: true }); setTimeout(r, 4000); });
+        if (!video.videoWidth) throw new Error('no picture from camera — tap Flip or try again');
         msg.hidden = true; shutter.disabled = false;
       } catch (e) {
         msg.textContent = e.name === 'NotAllowedError'
