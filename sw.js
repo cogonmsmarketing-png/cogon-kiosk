@@ -1,7 +1,7 @@
 // Offline-first: the kiosk opens instantly from the tablet even with no internet.
 // Bump CACHE when files change; the new version is picked up the next time the tablet is online.
-const CACHE = 'cogon-kiosk-v5';
-const FILES = ['./', './index.html', './app.css', './app.js', './camera.js', './zip.js', './manifest.json', './icon.svg'];
+const CACHE = 'cogon-kiosk-v7';
+const FILES = ['./', './index.html', './app.css', './app.js', './camera.js', './zip.js', './qr.js', './manifest.json', './icon.svg'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

@@ -105,3 +105,12 @@ h2 { margin: .3rem 0; }
 .approved .nm2 { font-size: 2.2rem; }
 .cam-shoulders { position: absolute; left: 22%; right: 22%; top: 50%; bottom: 0; border: 3px dashed rgba(255,255,255,.35); border-bottom: none; border-radius: 45% 45% 0 0; pointer-events: none; }
 .cam-stage img:not([hidden]) ~ .cam-shoulders { display: none; }
+
+/* location lock */
+.blocked .check.no { background: #b83232; }
+.blocked h2 { color: #ffb4b4; text-align: center; }
+.menu label.gl { display: flex; flex-direction: column; gap: .35rem; padding: .8rem 1rem; background: #1d1d1d; border-radius: 12px; font-size: .95rem; }
+.menu label.gl input { font-size: 1.2rem; padding: .5rem; border-radius: 8px; border: 1px solid #444; background: #111; color: #fff; }
+
+.qrbox { background: #fff; padding: 10px; border-radius: 12px; margin: .8rem auto; display: inline-block; }
+.qrbox canvas { display: block; image-rendering: pixelated; }

@@ -3,8 +3,9 @@
 // payroll Google Sheet (Logs + DTR) and the photos to Google Drive. No accounts, no server of our own.
 import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
+import { qrCanvas } from './qr.js';
 
-const VERSION = '1.4';
+const VERSION = '1.6';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -27,6 +28,38 @@ const timeStr = (ts) => fmt(ts, { hour: 'numeric', minute: '2-digit' });
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2));
 const initials = (n) => String(n).trim().split(/\s+/).filter((w) => /[A-Za-zÑñ]/.test(w[0])).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
 const firstLetter = (n) => (String(n).trim()[0] || '#').toUpperCase();
+// ---------------- shop location lock (GPS) ----------------
+// The device keeps reading its location quietly in the background, so a punch never waits for GPS.
+// If the last reading says the device is outside the shop's circle → the punch is blocked.
+// GPS comes from satellites, so it works even with no internet (the first reading can take a minute).
+const geo = {
+  cfg: () => ls.get('geo', { on: false, lat: null, lng: null, radius: 100, noFix: 'allow' }),
+  last: null, err: '', watching: null,
+  start(force = false) {
+    if ((!force && !this.cfg().on) || this.watching != null || !navigator.geolocation) return;
+    this.watching = navigator.geolocation.watchPosition(
+      (p) => { this.last = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() }; this.err = ''; },
+      (e) => { this.err = e.code === 1 ? 'Location permission is blocked' : e.code === 2 ? 'Location is OFF or no GPS signal' : 'GPS is taking long'; },
+      { enableHighAccuracy: true, maximumAge: 30000, timeout: 60000 });
+  },
+  stop() { if (this.watching != null) navigator.geolocation.clearWatch(this.watching); this.watching = null; },
+  dist(a, b) { // metres between two points
+    const R = 6371000, r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  },
+  // → { ok, note }   note goes to the sheet's Logs (Location column)
+  check() {
+    const g = this.cfg();
+    if (!g.on || g.lat == null) return { ok: true, note: '' };
+    const f = this.last;
+    if (!f || Date.now() - f.t > 3 * 60000) {
+      return g.noFix === 'block' ? { ok: false, why: 'nofix', note: 'NO GPS' } : { ok: true, note: '⚠ NO GPS (' + (this.err || 'no reading yet') + ')' };
+    }
+    const d = Math.round(this.dist(g, f)), slack = Math.min(f.acc, 50);   // forgive weak indoor GPS a little
+    return d <= g.radius + slack ? { ok: true, note: `Inside · ${d} m` } : { ok: false, why: 'outside', d, note: `OUTSIDE · ${d} m` };
+  },
+};
 const COLORS = ['#b83232', '#2f855a', '#2b6cb0', '#b7791f', '#6b46c1', '#c05621', '#2c7a7b', '#97266d'];
 const colorFor = (n) => COLORS[[...String(n)].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
 function toast(msg, kind = '') {
@@ -135,6 +168,7 @@ function wireBar() {
 function renderHome() {
   clearTimeout(homeTimer);
   if (!cfg) return renderSetup();
+  if (cfg.owner) return renderAction(roster.staff.find((s) => s.name === cfg.owner) || { name: cfg.owner, position: '' });
   const have = new Set(roster.staff.map((s) => firstLetter(s.name)));
   if (letter && !have.has(letter)) letter = '';
   const AZ = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', ...[...have].filter((l) => !/[A-Z]/.test(l)).sort()];
@@ -165,22 +199,24 @@ function renderAction(person, showAll = false) {
   let allowed = NEXT[last?.type ?? null];
   if (showAll || !allowed.length) allowed = ['in', 'break_out', 'break_in', 'out'];
   const face = ls.get('faces', {})[person.name];
+  const mine = !!cfg?.owner;   // "My phone" mode: this phone belongs to one person only
   app.innerHTML = shell(`<main class="center">
+    ${mine ? '<p class="sub">📱 My phone · ' + esc(cfg.device || '') + '</p>' : ''}
     <p class="isyou">Choose what you're doing · Ano ang gagawin mo?</p>
     ${face ? `<img class="face" src="${face}" alt="">` : `<span class="av huge" style="background:${colorFor(person.name)}">${esc(initials(person.name))}</span>`}
     <h2 class="bigname">${esc(person.name)}</h2>
     <div class="sub">${esc(person.position || '')}${last ? ` · Last today: ${ICON[last.type]} ${LABEL[last.type]} at ${timeStr(last.ts)}` : ' · Not yet timed in today'}</div>
     <div class="acts">${allowed.map((t) => `<button class="act ${t}" data-t="${t}">${ICON[t]} ${LABEL[t]}<small>${TL[t]}</small></button>`).join('')}</div>
     <div class="row">
-      <button class="ghost notme" id="back">✋ Not me · Hindi ako</button>
+      ${mine ? (showAll ? '<button class="ghost" id="back">← Back</button>' : '') : '<button class="ghost notme" id="back">✋ Not me · Hindi ako</button>'}
       ${showAll ? '' : '<button class="ghost" id="all">Other… · Iba pa</button>'}
     </div>
-  </main>`, { bar: false });
-  tick();
-  $('#back').onclick = renderHome;
+  </main>`, { bar: mine });
+  tick(); if (mine) wireBar();
+  $('#back')?.addEventListener('click', renderHome);
   $('#all')?.addEventListener('click', () => renderAction(person, true));
   app.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => punch(person, b.dataset.t));
-  goHome(45000);
+  goHome(mine ? 60000 : 45000);
 }
 // keep a small copy of each person's latest photo on this device for the "Is this you?" screen
 function rememberFace(name, photo) {
@@ -200,6 +236,8 @@ function rememberFace(name, photo) {
 
 async function punch(person, type, direct = false) {
   clearTimeout(homeTimer);
+  const where = geo.check();
+  if (!where.ok) return renderBlocked(person, where);
   const consent = ls.get('consent', {});
   if (!consent[person.name]) {
     const ok = await consentNotice({ company: roster.company, name: person.name });
@@ -211,7 +249,7 @@ async function punch(person, type, direct = false) {
   if (!shot) { letter = ''; return renderHome(); }   // Cancel → back to the name list
   // the recorded time is the moment the photo was taken (same as the time printed on the photo)
   const rec = { id: uuid(), name: person.name, position: person.position || '', type, ts: shot.at,
-    device: cfg.device, photo: shot.photo, consent_at: consent[person.name], synced: false };
+    device: cfg.device, photo: shot.photo, consent_at: consent[person.name], gps: geo.check().note || where.note, synced: false };
   try { await db.put(rec); } catch (e) {
     alert('Could not save on this tablet (storage full?). Tell the admin.\n' + e.message);
     return renderHome();
@@ -263,7 +301,7 @@ async function sendPending(onProgress, { force = false } = {}) {
       for (let i = 0; i < todo.length; i += BATCH) {
         const chunk = todo.slice(i, i + BATCH);
         const j = await callSheet({ action: 'sync', sent_at: new Date().toISOString(),
-          items: chunk.map(({ id, name, position, type, ts, device, photo, consent_at }) => ({ id, name, position, type, ts, device, photo, consent_at })) }, 120000);
+          items: chunk.map(({ id, name, position, type, ts, device, photo, consent_at, gps }) => ({ id, name, position, type, ts, device, photo, consent_at, gps })) }, 120000);
         const okIds = new Set((j.results || []).filter((x) => x.ok).map((x) => x.id));
         const now = new Date().toISOString();
         const done = chunk.filter((p) => okIds.has(p.id)).map((p) => ({ ...p, synced: true, synced_at: now }));
@@ -343,6 +381,117 @@ async function cleanup() {
 }
 
 // ---------------- admin menu (PIN) ----------------
+function renderBlocked(person, w) {
+  beep(); letter = '';
+  app.innerHTML = shell(`<main class="center done blocked">
+    <div class="check no">✕</div>
+    <p class="nm2">${esc(person.name)}</p>
+    <h2>${w.why === 'outside' ? 'Outside the shop · Nasa labas ka ng shop' : 'Location not found · Walang GPS'}</h2>
+    <p class="sub">${w.why === 'outside' ? `This device is about ${w.d} m away. Clock in only inside Cogon Meatshop.` : 'Turn on Location on this device, then try again.'}</p>
+  </main>`, { bar: false });
+  tick();
+  app.querySelector('.done').onclick = renderHome;
+  goHome(5000);
+}
+function renderGeo() {
+  clearTimeout(homeTimer);
+  const g = geo.cfg();
+  geo.start(true);   // read GPS while this screen is open, even if the lock is OFF
+  app.innerHTML = shell(`<main>
+    <h1>📍 Shop location lock</h1>
+    <p class="sub">When ON, Time In / Break / Time Out only works inside the shop. Stand inside the shop to set it.</p>
+    <div class="menu">
+      <button id="g-on">Lock: <b>${g.on ? 'ON' : 'OFF'}</b><small>Tap to switch</small></button>
+      <button id="g-here">📍 Set shop location HERE<small id="g-now">Reading GPS…</small></button>
+      <label class="gl">Allowed distance from shop (metres)
+        <input id="g-rad" type="number" inputmode="numeric" min="30" max="1000" value="${g.radius}"></label>
+      <button id="g-nofix">If GPS can't be read: <b>${g.noFix === 'block' ? 'BLOCK the punch' : 'ALLOW, but mark ⚠ NO GPS in the sheet'}</b><small>Tap to switch. "Allow" is safer: staff are never stuck at the door.</small></button>
+      <button id="g-back" class="primary">← Back</button>
+    </div>
+    <p class="sub" id="g-saved">${g.lat != null ? `Saved shop spot: ${g.lat.toFixed(5)}, ${g.lng.toFixed(5)}` : '⚠ Shop spot not set yet'}</p>
+  </main>`, { bar: false });
+  const live = setInterval(() => {
+    const el = $('#g-now'); if (!el) return clearInterval(live);
+    const f = geo.last, cur = geo.cfg();
+    el.textContent = f ? `Now: accuracy ±${Math.round(f.acc)} m${cur.lat != null ? ` · ${Math.round(geo.dist(cur, f))} m from saved spot` : ''}` : (geo.err || 'Reading GPS… (can take up to a minute)');
+  }, 1000);
+  const save = (patch) => { ls.set('geo', { ...geo.cfg(), ...patch }); };
+  $('#g-on').onclick = () => {
+    const cur = geo.cfg();
+    if (!cur.on && cur.lat == null) return toast('Set the shop location first', 'err');
+    save({ on: !cur.on }); if (!cur.on) geo.start(); else geo.stop(); renderGeo();
+  };
+  $('#g-here').onclick = () => {
+    const f = geo.last;
+    if (!f) return toast('No GPS reading yet. Wait a moment.', 'err');
+    if (f.acc > 100) return toast(`GPS is weak (±${Math.round(f.acc)} m). Stand near the door or window and try again.`, 'err');
+    save({ lat: f.lat, lng: f.lng }); toast('Shop location saved ✓', 'ok'); renderGeo();
+  };
+  $('#g-rad').onchange = (e) => { const v = Math.max(30, Math.min(1000, +e.target.value || 100)); save({ radius: v }); toast(`Allowed distance: ${v} m`, 'ok'); };
+  $('#g-nofix').onclick = () => { save({ noFix: geo.cfg().noFix === 'block' ? 'allow' : 'block' }); renderGeo(); };
+  $('#g-back').onclick = () => { clearInterval(live); if (!geo.cfg().on) geo.stop(); renderMenu(); };
+}
+function pickStaff(title, then, allowOff = false) {
+  const staff = [...roster.staff].sort((a, b) => a.name.localeCompare(b.name));
+  app.innerHTML = shell(`<main>
+    <h1>${title}</h1>
+    <div class="names">${staff.map((p) => `<button class="name" data-n="${esc(p.name)}"><span class="av" style="background:${colorFor(p.name)}">${esc(initials(p.name))}</span><span class="nm">${esc(p.name)}<small>${esc(p.position || '')}</small></span></button>`).join('')}</div>
+    <div class="row">${allowOff ? '<button class="ghost" id="off">OFF — shared kiosk (everyone)</button>' : ''}<button class="primary" id="back">← Back</button></div>
+  </main>`, { bar: false });
+  $('#back').onclick = renderMenu;
+  $('#off')?.addEventListener('click', () => then(''));
+  app.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => then(b.dataset.n));
+}
+// One QR = everything a staff phone needs (sync link, code, PIN, shop location, owner name).
+// The part after # never leaves the phone (GitHub never sees it).
+function joinLink(owner) {
+  const data = { u: cfg.url, c: cfg.code, p: cfg.pin, o: owner, g: geo.cfg() };
+  const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(data)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return location.origin + location.pathname + '#join=' + b64;
+}
+function renderJoinQr(owner) {
+  const link = joinLink(owner);
+  app.innerHTML = shell(`<main class="center">
+    <h1>📲 ${esc(owner)}</h1>
+    <p class="sub">On ${esc(owner.split(' ')[0])}'s phone: open the <b>Camera</b> (or Google Lens), point it here, tap the link, then tap <b>Set up</b>. Use <b>Chrome</b>.</p>
+    <div id="qr" class="qrbox"></div>
+    <p class="sub">⚠ Show this only to ${esc(owner.split(' ')[0])}. It contains the sync code. Don't post or send it in group chats.</p>
+    <div class="row"><button class="ghost" id="other">Another staff</button><button class="primary" id="back">← Done</button></div>
+  </main>`, { bar: false });
+  try { const c = qrCanvas(link, 7); c.style.maxWidth = 'min(80vw, 420px)'; c.style.height = 'auto'; $('#qr').appendChild(c); }
+  catch (e) { $('#qr').textContent = e.message; }
+  $('#back').onclick = renderMenu;
+  $('#other').onclick = () => pickStaff('📲 Whose phone is this for?', renderJoinQr);
+}
+// opened from a setup QR (…/#join=…)
+function readJoin() {
+  const m = location.hash.match(/^#join=([\w-]+)$/);
+  if (!m) return null;
+  try { return JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))))); } catch { return null; }
+}
+function renderJoin(j) {
+  history.replaceState(null, '', location.pathname);   // don't keep the code in the address bar
+  app.innerHTML = `<div class="wrap"><main class="center setup">
+    <h1>📱 Set up attendance</h1>
+    <p class="bigname">${esc(j.o)}</p>
+    <p class="sub">This phone will clock in <b>only ${esc(j.o)}</b>. Photos and times save on the phone and send to the office automatically when there's internet.</p>
+    <div class="row"><button class="primary" id="j-ok">✓ Set up</button><button class="ghost" id="j-no">Cancel</button></div>
+    <p id="j-msg" class="sub"></p>
+  </main></div>`;
+  $('#j-no').onclick = () => (cfg ? renderHome() : renderSetup());
+  $('#j-ok').onclick = async (e) => {
+    const btn = e.currentTarget; btn.disabled = true; $('#j-msg').textContent = 'Connecting…';
+    cfg = { url: j.u, code: j.c, pin: j.p, device: j.o.split(' ')[0] + "'s phone", owner: j.o };
+    ls.set('cfg', cfg);
+    ls.set('gallery', false);                          // don't fill staff phones' storage
+    if (j.g && j.g.lat != null) ls.set('geo', j.g);
+    try { await fetchRoster(); } catch { if (!roster.staff.length) roster = { ...roster, staff: [{ name: j.o, position: '' }] }; }
+    geo.start();
+    toast('Ready ✓', 'ok');
+    renderHome();
+    if (j.g?.on && navigator.geolocation) navigator.geolocation.getCurrentPosition(() => {}, () => toast('Please allow Location for this site', 'err'));
+  };
+}
 function askPin(then) {
   if (!cfg?.pin) return then();
   const v = prompt('Admin PIN');
@@ -359,6 +508,9 @@ function renderMenu() {
       <button id="m-staff">🔄 Refresh staff list<small>${roster.staff.length} staff · ${roster.fetched_at ? 'updated ' + fmt(roster.fetched_at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never'}</small></button>
       <button id="m-gal">🖼️ Photo copy in Gallery: <b>${ls.get('gallery', true) ? 'ON' : 'OFF'}</b><small>Each photo is also saved to this device's Downloads (shows in Gallery). Tap to switch.</small></button>
       <button id="m-backup">💾 Download backup (CSV + photos)<small>For when the internet is down for days. Import it from the sheet's ⏱ Attendance menu.</small></button>
+      <button id="m-geo">📍 Shop location lock: <b>${geo.cfg().on ? 'ON' : 'OFF'}</b><small>Only allow clock-in inside the shop (GPS)</small></button>
+      <button id="m-join">📲 Set up a staff phone (QR)<small>Staff scans a QR code with their phone camera. No typing.</small></button>
+      <button id="m-mine">👤 My phone mode: <b>${cfg.owner ? esc(cfg.owner) : 'OFF (shared kiosk)'}</b><small>Lock this device to one person's name</small></button>
       <button id="m-setup">🔧 Settings<small>Sync link, sync code, device name, admin PIN</small></button>
       <button id="m-full">⛶ Full screen</button>
       <button id="m-back" class="primary">← Back</button>
@@ -368,6 +520,9 @@ function renderMenu() {
   tick();
   $('#m-back').onclick = renderHome;
   $('#m-saved').onclick = renderSaved;
+  $('#m-geo').onclick = renderGeo;
+  $('#m-join').onclick = () => pickStaff('📲 Whose phone is this for?', renderJoinQr);
+  $('#m-mine').onclick = () => pickStaff('👤 Lock this device to…', (name) => { cfg = { ...cfg, owner: name || undefined }; if (!name) delete cfg.owner; ls.set('cfg', cfg); if (name) ls.set('gallery', false); toast(name ? `This device now shows only ${name}` : 'Shared kiosk mode ✓', 'ok'); renderMenu(); }, true);
   $('#m-setup').onclick = () => renderSetup(true);
   $('#m-full').onclick = () => { document.documentElement.requestFullscreen?.().catch(() => {}); };
   $('#m-staff').onclick = async (e) => {
@@ -398,13 +553,13 @@ const csvCell = (v) => /[",\n]/.test(String(v ?? '')) ? `"${String(v).replace(/"
 async function downloadBackup() {
   await reload();
   const rows = punches;
-  const header = ['id', 'date', 'time', 'name', 'position', 'action', 'type', 'ts', 'device', 'photo_file', 'synced'];
+  const header = ['id', 'date', 'time', 'name', 'position', 'action', 'type', 'ts', 'device', 'photo_file', 'synced', 'location'];
   const files = [];
   const lines = [header.join(',')];
   for (const p of rows) {
     const photoFile = p.photo ? `photos/${dayKey(p.ts)}/${p.name.replace(/[^\w\- ñÑ.]/g, '')} - ${LABEL[p.type]} - ${timeStr(p.ts).replace(':', '.')} - ${p.id.slice(0, 6)}.jpg` : '';
     if (p.photo) files.push({ name: photoFile, data: dataUrlToBytes(p.photo) });
-    lines.push([p.id, dayKey(p.ts), timeStr(p.ts), p.name, p.position, LABEL[p.type], p.type, p.ts, p.device, photoFile, p.synced ? 'yes' : 'no'].map(csvCell).join(','));
+    lines.push([p.id, dayKey(p.ts), timeStr(p.ts), p.name, p.position, LABEL[p.type], p.type, p.ts, p.device, photoFile, p.synced ? 'yes' : 'no', p.gps || ''].map(csvCell).join(','));
   }
   files.unshift({ name: 'attendance.csv', data: '﻿' + lines.join('\r\n') });
   const blob = makeZip(files);
@@ -459,7 +614,9 @@ function renderSetup(editing = false) {
 (async () => {
   try { await reload(); } catch (e) { app.innerHTML = `<p style="padding:2rem">This browser cannot store data (${esc(e.message)}). Use Chrome and don't use incognito mode.</p>`; return; }
   await cleanup().catch(() => {});
-  renderHome();
+  geo.start();
+  const j = readJoin();
+  if (j && j.u && j.c && j.o) renderJoin(j); else renderHome();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
   // keep the staff list fresh when online (quietly, at most every 6 hours)
   setTimeout(autoSend, 3000);
