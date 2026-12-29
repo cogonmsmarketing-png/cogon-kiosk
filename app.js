@@ -5,7 +5,7 @@ import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
 import { qrCanvas } from './qr.js';
 
-const VERSION = '2.1';
+const VERSION = '2.2';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -28,6 +28,12 @@ const timeStr = (ts) => fmt(ts, { hour: 'numeric', minute: '2-digit' });
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2));
 const initials = (n) => String(n).trim().split(/\s+/).filter((w) => /[A-Za-zÑñ]/.test(w[0])).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
 const firstLetter = (n) => (String(n).trim()[0] || '#').toUpperCase();
+// ---------------- install as an app (Chrome) ----------------
+let installEvt = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
+addEventListener('appinstalled', () => { installEvt = null; toast('Installed ✓ Open it from the home screen.', 'ok'); });
+const installed = () => matchMedia('(display-mode: fullscreen)').matches || matchMedia('(display-mode: standalone)').matches;
+
 // ---------------- shop location lock (GPS) ----------------
 // The device keeps reading its location quietly in the background, so a punch never waits for GPS.
 // If the last reading says the device is outside the shop's circle → the punch is blocked.
@@ -688,6 +694,7 @@ function renderMenu() {
       <button id="m-memo">📄 Memo maker (NTE, warnings, memos)<small>Fill in, see the memo, print or save as PDF. Works offline.</small></button>`}
       <button id="m-mine">👤 My phone mode: <b>${cfg.owner ? esc(cfg.owner) : 'OFF (shared kiosk)'}</b><small>Lock this device to one person's name</small></button>
       <button id="m-setup">🔧 Settings<small>Sync link, sync code, device name, admin PIN</small></button>
+      ${installed() ? '' : `<button id="m-install">📲 Install as app<small>${installEvt ? 'Adds the Attendance app to this device' : 'Chrome menu ⋮ → Install app (or Add to Home screen → Install)'}</small></button>`}
       <button id="m-full">⛶ Full screen</button>
       <button id="m-back" class="primary">← Back</button>
     </div>
@@ -697,6 +704,12 @@ function renderMenu() {
   $('#m-back').onclick = renderHome;
   $('#m-saved').onclick = renderSaved;
   $('#m-geo').onclick = renderGeo;
+  $('#m-install')?.addEventListener('click', async () => {
+    if (!installEvt) return alert('In Chrome: tap the ⋮ menu (top right) → "Install app".\n\nIf you only see "Add to Home screen", tap it and choose "Install" (not "Create shortcut").');
+    installEvt.prompt();
+    await installEvt.userChoice.catch(() => {});
+    installEvt = null; renderMenu();
+  });
   $('#m-qr')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget, want = !roster.qr_required;
     if (want && !confirm('Turn ON the QR scan?\n\nStaff phones will need to scan the code on this tablet before every clock-in. They pick up the change the next time they are online.')) return;
