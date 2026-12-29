@@ -5,7 +5,7 @@ import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
 import { qrCanvas } from './qr.js';
 
-const VERSION = '2.2';
+const VERSION = '2.3';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -154,11 +154,14 @@ function renderCode() {
 
 // ---------------- group time out (company devices only) ----------------
 const hhmm = (ts) => fmt(ts, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-const groupFrom = () => ls.get('groupFrom', '20:30');
+// Group Time Out is allowed only inside these time windows (one per shift end). e.g. "17:00-18:30, 20:30-23:59"
+const groupWins = () => ls.get('groupWins', `17:00-18:30, ${ls.get('groupFrom', '20:30')}-23:59`);
+const parseWins = (txt) => String(txt).split(',').map((w) => w.trim()).filter(Boolean).map((w) => /^([01]\d|2[0-3]):[0-5]\d\s*-\s*([01]\d|2[0-3]):[0-5]\d$/.test(w) ? w.split('-').map((x) => x.trim()) : null);
+const groupOutNow = () => { const t = hhmm(Date.now()); return parseWins(groupWins()).some((w) => w && t >= w[0] && t <= w[1]); };
 // who can do each group action right now (based on their last punch today)
 const GROUP_OK = { break_out: ['in', 'break_in'], break_in: ['break_out'], out: ['in', 'break_in', 'break_out'] };
 const GROUP_TL = { break_out: 'Sabay-sabay na break', break_in: 'Sabay-sabay na balik', out: 'Sabay-sabay na uwi' };
-const groupTypes = () => ['break_out', 'break_in', ...(hhmm(Date.now()) >= groupFrom() ? ['out'] : [])];
+const groupTypes = () => ['break_out', 'break_in', ...(groupOutNow() ? ['out'] : [])];
 const eligible = (type) => roster.staff.filter((p) => GROUP_OK[type].includes(lastToday(p.name)?.type));
 function renderGroupMenu() {
   clearTimeout(homeTimer);
@@ -689,7 +692,7 @@ function renderMenu() {
       <button id="m-backup">💾 Download backup (CSV + photos)<small>For when the internet is down for days. Import it from the sheet's ⏱ Attendance menu.</small></button>
       <button id="m-geo">📍 Shop location lock: <b>${geo.cfg().on ? 'ON' : 'OFF'}</b><small>Only allow clock-in inside the shop (GPS)</small></button>
       <button id="m-join">📲 Set up a staff phone (QR)<small>Staff scans a QR code with their phone camera. No typing.</small></button>
-      ${cfg.owner ? '' : `<button id="m-grp">👥 Group Time Out allowed from: <b>${esc(groupFrom())}</b><small>24-hour time. Tap to change.</small></button>`}
+      ${cfg.owner ? '' : `<button id="m-grp">👥 Group Time Out allowed: <b>${esc(groupWins())}</b><small>One time window per shift end (24-hour). Tap to change.</small></button>`}
       ${cfg.owner ? '' : `<button id="m-qr">📲 Staff phone QR scan: <b>${roster.qr_required ? 'ON' : 'OFF'}</b><small>When ON, staff phones must scan this tablet's code. Needs internet to change.</small></button>
       <button id="m-memo">📄 Memo maker (NTE, warnings, memos)<small>Fill in, see the memo, print or save as PDF. Works offline.</small></button>`}
       <button id="m-mine">👤 My phone mode: <b>${cfg.owner ? esc(cfg.owner) : 'OFF (shared kiosk)'}</b><small>Lock this device to one person's name</small></button>
@@ -723,10 +726,11 @@ function renderMenu() {
   });
   $('#m-memo')?.addEventListener('click', () => { location.href = 'memo.html'; });
   $('#m-grp')?.addEventListener('click', () => {
-    const v = prompt('Allow Group Time Out from what time? (24-hour, e.g. 20:30)', groupFrom());
+    const v = prompt('When can staff use Group Time Out?\nOne window per shift end, 24-hour, separated by commas.\nExample: 17:00-18:30, 20:30-23:59', groupWins());
     if (v === null) return;
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v.trim())) return toast('Use 24-hour time like 20:30', 'err');
-    ls.set('groupFrom', v.trim()); renderMenu();
+    const w = parseWins(v);
+    if (!w.length || w.some((x) => !x || x[0] > x[1])) return toast('Use this format: 17:00-18:30, 20:30-23:59', 'err');
+    ls.set('groupWins', w.map((x) => x.join('-')).join(', ')); renderMenu();
   });
   $('#m-join').onclick = () => pickStaff('📲 Whose phone is this for?', renderJoinQr);
   $('#m-mine').onclick = () => pickStaff('👤 Lock this device to…', (name) => { cfg = { ...cfg, owner: name || undefined }; if (!name) delete cfg.owner; ls.set('cfg', cfg); if (name) ls.set('gallery', false); toast(name ? `This device now shows only ${name}` : 'Shared kiosk mode ✓', 'ok'); renderMenu(); }, true);
