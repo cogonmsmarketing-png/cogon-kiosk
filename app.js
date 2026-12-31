@@ -5,7 +5,7 @@ import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
 import { qrCanvas } from './qr.js';
 
-const VERSION = '2.3';
+const VERSION = '2.5';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -152,23 +152,58 @@ function renderCode() {
   goHome(5 * 60000);
 }
 
-// ---------------- group time out (company devices only) ----------------
+// ---------------- group photo (company devices only, confirmed with the admin PIN) ----------------
 const hhmm = (ts) => fmt(ts, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-// Group Time Out is allowed only inside these time windows (one per shift end). e.g. "17:00-18:30, 20:30-23:59"
-const groupWins = () => ls.get('groupWins', `17:00-18:30, ${ls.get('groupFrom', '20:30')}-23:59`);
-const parseWins = (txt) => String(txt).split(',').map((w) => w.trim()).filter(Boolean).map((w) => /^([01]\d|2[0-3]):[0-5]\d\s*-\s*([01]\d|2[0-3]):[0-5]\d$/.test(w) ? w.split('-').map((x) => x.trim()) : null);
-const groupOutNow = () => { const t = hhmm(Date.now()); return parseWins(groupWins()).some((w) => w && t >= w[0] && t <= w[1]); };
 // who can do each group action right now (based on their last punch today)
-const GROUP_OK = { break_out: ['in', 'break_in'], break_in: ['break_out'], out: ['in', 'break_in', 'break_out'] };
-const GROUP_TL = { break_out: 'Sabay-sabay na break', break_in: 'Sabay-sabay na balik', out: 'Sabay-sabay na uwi' };
-const groupTypes = () => ['break_out', 'break_in', ...(groupOutNow() ? ['out'] : [])];
+const GROUP_OK = { in: [undefined, 'out'], break_out: ['in', 'break_in'], break_in: ['break_out'], out: ['in', 'break_in', 'break_out'] };
+const GROUP_TL = { in: 'Sabay-sabay na pasok', break_out: 'Sabay-sabay na break', break_in: 'Sabay-sabay na balik', out: 'Sabay-sabay na uwi' };
+const groupTypes = () => ['in', 'break_out', 'break_in', 'out'];
 const eligible = (type) => roster.staff.filter((p) => GROUP_OK[type].includes(lastToday(p.name)?.type));
+// Group photos have their own password (⚙︎ → Group photo password). Until one is set, the admin PIN is used.
+const groupPin = () => ls.get('groupPin', '');
+// hidden-typing password box (staff are standing around the tablet) → resolves the typed text, or null if cancelled
+function askSecret(title, sub = '') {
+  return new Promise((resolve) => {
+    const ov = document.createElement('div');
+    ov.className = 'pw-ov';
+    ov.innerHTML = `<form class="pw-box"><h2>${esc(title)}</h2><p class="sub">${esc(sub)}</p>
+      <input id="pw-in" type="password" autocomplete="new-password">
+      <div class="row"><button type="button" class="ghost" id="pw-no">Cancel</button><button class="primary" id="pw-ok">OK</button></div></form>`;
+    document.body.appendChild(ov);
+    const inp = ov.querySelector('#pw-in');
+    const done = (v) => { ov.remove(); resolve(v); };
+    ov.querySelector('#pw-no').onclick = () => done(null);
+    ov.querySelector('form').onsubmit = (e) => { e.preventDefault(); done(inp.value.trim()); };
+    inp.focus();
+  });
+}
+async function groupOk(what) {   // → who approved, or '' if not allowed
+  const own = groupPin(), need = own || cfg?.pin;
+  if (!need) return 'No PIN set';
+  const v = await askSecret(own ? '🔒 Group photo password' : '🔒 Admin PIN', what);
+  if (v === null) return '';
+  if (v === need) return own ? 'Group password' : 'Admin PIN';
+  toast(own ? 'Wrong group photo password' : 'Wrong PIN', 'err');
+  return '';
+}
+async function setGroupPin() {
+  const v = await askSecret('New group photo password', 'At least 4 letters or numbers. Must be different from the admin PIN.');
+  if (v === null) return;
+  if (v.length < 4) return toast('Use at least 4 letters or numbers', 'err');
+  if (v === cfg.pin) return toast('Must be different from the admin PIN', 'err');
+  const again = await askSecret('Type it again', 'To make sure there is no typing mistake.');
+  if (again === null) return;
+  if (again !== v) return toast('The two did not match. Try again.', 'err');
+  ls.set('groupPin', v);
+  toast('Group photo password saved ✓', 'ok');
+  renderMenu();
+}
 function renderGroupMenu() {
   clearTimeout(homeTimer);
   const opts = groupTypes().map((t) => ({ t, n: eligible(t).length }));
   app.innerHTML = shell(`<main class="center">
-    <h1>👥 Group · Sabay-sabay</h1>
-    <p class="sub">One photo for several staff. Choose what the group is doing.</p>
+    <h1>👥 Group photo · Sabay-sabay</h1>
+    <p class="sub">One photo for several staff. Choose what the group is doing. It needs the group photo password.</p>
     <div class="acts">${opts.map(({ t, n }) => `<button class="act ${t}" data-t="${t}" ${n ? '' : 'disabled'}>${ICON[t]} Group ${LABEL[t]}<small>${n} staff can</small></button>`).join('')}</div>
     <button class="ghost" id="back">← Back</button>
   </main>`, { bar: false });
@@ -207,14 +242,19 @@ async function groupShot(people, type = 'out') {
     <img class="grpimg" src="${shot.photo}" alt="">
     <p class="isyou">Is everyone in the photo? · Nandito ba lahat?</p>
     <div class="grplist">${people.map((p) => `<span>${esc(p.name)}</span>`).join('')}</div>
-    <div class="row"><button class="ghost" id="no">✕ Cancel</button><button class="primary" id="ok">✓ Confirm ${LABEL[type]} (${people.length})</button></div>
+    <div class="row"><button class="ghost" id="no">✕ Cancel</button><button class="primary" id="ok">🔒 Confirm ${LABEL[type]} (${people.length})</button></div>
   </main>`, { bar: false });
   tick();
   $('#no').onclick = () => renderGroup(type, new Set(people.map((p) => p.name)));
   $('#ok').onclick = async (e) => {
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const approved = await groupOk(`Confirm Group ${LABEL[type]} for ${people.length} staff`);
+    if (!approved) { btn.disabled = false; return; }
+    const gid = 'G-' + uuid().slice(0, 8), names = people.map((p) => p.name).join(', ');
     const recs = people.map((p) => ({ id: uuid(), name: p.name, position: p.position || '', type, ts: shot.at, device: cfg.device,
-      photo: shot.photo, consent_at: ls.get('consent', {})[p.name] || '', gps: ['👥 Group photo', where.note].filter(Boolean).join(' · '), synced: false }));
+      photo: shot.photo, consent_at: ls.get('consent', {})[p.name] || '', gps: ['👥 Group photo ' + gid, where.note].filter(Boolean).join(' · '),
+      group_id: gid, group_names: names, group_size: people.length, approved_by: approved, synced: false }));
     try { await db.putMany(recs); } catch (err) { alert('Could not save on this tablet (storage full?). Tell the admin.\n' + err.message); return renderHome(); }
     punches.push(...recs);
     beep();
@@ -317,6 +357,7 @@ function shell(inner, { bar = true } = {}) {
     ${inner}
     ${bar ? `<footer class="bar">
       <button class="syncbtn ${n ? (old ? 'warn' : 'due') : ''}" id="sync">${n ? `${sending ? '⬆ Sending…' : '⬆ SYNC'} <span class="pill">${n}</span>` : '✅ All synced'}</button>
+      <button class="ghost histbtn" id="hist" aria-label="Log history">🕘 <span>History</span></button>
       <button class="ghost" id="menu" aria-label="Admin menu">⚙︎</button>
     </footer>
     ${old ? '<div class="alert">⚠️ Some records are more than a day old and not synced yet. Connect to the internet and tap SYNC.</div>' : ''}` : ''}
@@ -332,6 +373,52 @@ function goHome(ms) { clearTimeout(homeTimer); homeTimer = setTimeout(renderHome
 function wireBar() {
   $('#sync')?.addEventListener('click', () => syncNow());
   $('#menu')?.addEventListener('click', () => askPin(renderMenu));
+  $('#hist')?.addEventListener('click', () => renderHistory());
+}
+
+// ---------------- 🕘 log history ----------------
+// Company kiosk: the latest 20 logs. "My phone": only that person's logs.
+// Shows this device's records at once (✓ sent / ⏳ waiting), then adds the ones from the sheet when online.
+const HIST_N = 20;
+const minutesOf = (t) => { const m = /(\d+):(\d+)\s*(AM|PM)/i.exec(String(t)); return m ? ((+m[1] % 12) + (/pm/i.test(m[3]) ? 12 : 0)) * 60 + +m[2] : 0; };
+function localHistory() {
+  return punches.filter((p) => !cfg.owner || p.name === cfg.owner).map((p) => ({
+    id: p.id, name: p.name, type: p.type, date: fmt(p.ts, { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/(\d+)\/(\d+)\/(\d+)/, '$3-$1-$2'),
+    time: timeStr(p.ts), sort: Date.parse(p.ts), device: cfg.device, status: p.synced ? 'sent' : 'wait', group: !!p.group_id,
+  }));
+}
+function renderHistory(extra = null, note = '') {
+  clearTimeout(homeTimer);
+  const byId = new Map();
+  (extra || []).forEach((x) => byId.set(x.id, { ...x, status: 'sheet' }));
+  localHistory().forEach((x) => byId.set(x.id, x));   // this device's copy wins (shows ✓ / ⏳)
+  const list = [...byId.values()].map((x) => ({ ...x, sort: x.sort || Date.parse(x.date + 'T00:00:00+08:00') + minutesOf(x.time) * 60000 }))
+    .sort((a, b) => b.sort - a.sort).slice(0, HIST_N);
+  const day = (d) => { const t = Date.parse(d + 'T12:00:00+08:00'); return isNaN(t) ? d : fmt(t, { weekday: 'short', month: 'short', day: 'numeric' }); };
+  let lastDay = '';
+  const rows = list.map((x) => {
+    const head = x.date !== lastDay ? `<div class="hday">${esc(day(x.date))}</div>` : '';
+    lastDay = x.date;
+    const st = x.status === 'wait' ? '<span class="hst wait">⏳ not sent yet</span>' : x.status === 'sent' ? '<span class="hst ok">✓ sent</span>' : `<span class="hst sheet">✓ ${esc(x.device || 'other device')}</span>`;
+    return `${head}<div class="hrow"><span class="htime">${esc(x.time)}</span><span class="atype ${x.type}">${ICON[x.type] || ''} ${LABEL[x.type] || ''}</span>
+      ${cfg.owner ? '' : `<span class="hname">${esc(x.name)}${x.group ? ' 👥' : ''}</span>`}${st}</div>`;
+  }).join('');
+  app.innerHTML = shell(`<main>
+    <h1>🕘 ${cfg.owner ? 'My log history' : 'Latest logs'} <small>· Kasaysayan</small></h1>
+    <p class="sub">${cfg.owner ? esc(cfg.owner) + ' · ' : ''}Check here if your Time In / Break / Time Out was recorded.</p>
+    <div class="hist">${rows || '<p class="hint">No logs yet.</p>'}</div>
+    <p class="sub" id="hnote">${esc(note)}</p>
+    <button class="primary" id="back">← Back</button>
+  </main>`, { bar: false });
+  tick();
+  $('#back').onclick = renderHome;
+  goHome(60000);
+  if (extra === null && cfg?.url && navigator.onLine) {
+    $('#hnote').textContent = 'Checking the sheet for logs from other devices…';
+    callSheet({ action: 'history', name: cfg.owner || '', limit: HIST_N }, 20000)
+      .then((j) => { if ($('#hnote')) renderHistory(j.logs || [], 'Includes logs from all devices (from the sheet).'); })
+      .catch(() => { if ($('#hnote')) renderHistory([], 'Showing this device only (offline or sheet not updated).'); });
+  } else if (extra === null) $('#hnote').textContent = 'Offline: showing logs saved on this device.';
 }
 
 // ---- home: A–Z, then names ----
@@ -351,9 +438,9 @@ function renderHome() {
         <span class="nm">${esc(s.name)}<small>${esc(s.position || '')}${l ? ` · ${ICON[l.type]} ${LABEL[l.type]} ${timeStr(l.ts)}` : ''}</small></span></button>`;
     }).join('')}</div>`;
   } else list = `<p class="hint">👆 Tap the <b>first letter of your name</b>.<br>Pindutin ang <b>unang letra</b> ng pangalan mo.</p>`;
-  const showGroup = !cfg.owner && groupTypes().some((t) => eligible(t).length);
+  const showGroup = !cfg.owner && roster.staff.length > 0;
   const extras = (showGroup || roster.qr_required) ? `<div class="extras">
-    ${showGroup ? '<button class="grpbtn" id="grp">👥 Group · Sabay-sabay</button>' : ''}
+    ${showGroup ? '<button class="grpbtn" id="grp">👥 Group photo</button>' : ''}
     ${roster.qr_required ? '<button class="ghost" id="code">📲 Staff phone code</button>' : ''}</div>` : '';
   app.innerHTML = shell(`<main>
     ${extras}
@@ -483,7 +570,7 @@ async function sendPending(onProgress, { force = false } = {}) {
       for (let i = 0; i < todo.length; i += BATCH) {
         const chunk = todo.slice(i, i + BATCH);
         const j = await callSheet({ action: 'sync', sent_at: new Date().toISOString(),
-          items: chunk.map(({ id, name, position, type, ts, device, photo, consent_at, gps }) => ({ id, name, position, type, ts, device, photo, consent_at, gps })) }, 120000);
+          items: chunk.map(({ id, name, position, type, ts, device, photo, consent_at, gps, group_id, group_names, group_size, approved_by }) => ({ id, name, position, type, ts, device, photo, consent_at, gps, group_id, group_names, group_size, approved_by })) }, 120000);
         const okIds = new Set((j.results || []).filter((x) => x.ok).map((x) => x.id));
         const now = new Date().toISOString();
         const done = chunk.filter((p) => okIds.has(p.id)).map((p) => ({ ...p, synced: true, synced_at: now }));
@@ -692,9 +779,9 @@ function renderMenu() {
       <button id="m-backup">💾 Download backup (CSV + photos)<small>For when the internet is down for days. Import it from the sheet's ⏱ Attendance menu.</small></button>
       <button id="m-geo">📍 Shop location lock: <b>${geo.cfg().on ? 'ON' : 'OFF'}</b><small>Only allow clock-in inside the shop (GPS)</small></button>
       <button id="m-join">📲 Set up a staff phone (QR)<small>Staff scans a QR code with their phone camera. No typing.</small></button>
-      ${cfg.owner ? '' : `<button id="m-grp">👥 Group Time Out allowed: <b>${esc(groupWins())}</b><small>One time window per shift end (24-hour). Tap to change.</small></button>`}
       ${cfg.owner ? '' : `<button id="m-qr">📲 Staff phone QR scan: <b>${roster.qr_required ? 'ON' : 'OFF'}</b><small>When ON, staff phones must scan this tablet's code. Needs internet to change.</small></button>
       <button id="m-memo">📄 Memo maker (NTE, warnings, memos)<small>Fill in, see the memo, print or save as PDF. Works offline.</small></button>`}
+      ${cfg.owner ? '' : `<button id="m-gpw">🔒 Group photo password: <b>${groupPin() ? 'SET' : 'NOT SET (uses admin PIN)'}</b><small>Separate from the admin PIN. Tap to set or change.</small></button>`}
       <button id="m-mine">👤 My phone mode: <b>${cfg.owner ? esc(cfg.owner) : 'OFF (shared kiosk)'}</b><small>Lock this device to one person's name</small></button>
       <button id="m-setup">🔧 Settings<small>Sync link, sync code, device name, admin PIN</small></button>
       ${installed() ? '' : `<button id="m-install">📲 Install as app<small>${installEvt ? 'Adds the Attendance app to this device' : 'Chrome menu ⋮ → Install app (or Add to Home screen → Install)'}</small></button>`}
@@ -707,6 +794,7 @@ function renderMenu() {
   $('#m-back').onclick = renderHome;
   $('#m-saved').onclick = renderSaved;
   $('#m-geo').onclick = renderGeo;
+  $('#m-gpw')?.addEventListener('click', setGroupPin);
   $('#m-install')?.addEventListener('click', async () => {
     if (!installEvt) return alert('In Chrome: tap the ⋮ menu (top right) → "Install app".\n\nIf you only see "Add to Home screen", tap it and choose "Install" (not "Create shortcut").');
     installEvt.prompt();
@@ -725,13 +813,6 @@ function renderMenu() {
     renderMenu();
   });
   $('#m-memo')?.addEventListener('click', () => { location.href = 'memo.html'; });
-  $('#m-grp')?.addEventListener('click', () => {
-    const v = prompt('When can staff use Group Time Out?\nOne window per shift end, 24-hour, separated by commas.\nExample: 17:00-18:30, 20:30-23:59', groupWins());
-    if (v === null) return;
-    const w = parseWins(v);
-    if (!w.length || w.some((x) => !x || x[0] > x[1])) return toast('Use this format: 17:00-18:30, 20:30-23:59', 'err');
-    ls.set('groupWins', w.map((x) => x.join('-')).join(', ')); renderMenu();
-  });
   $('#m-join').onclick = () => pickStaff('📲 Whose phone is this for?', renderJoinQr);
   $('#m-mine').onclick = () => pickStaff('👤 Lock this device to…', (name) => { cfg = { ...cfg, owner: name || undefined }; if (!name) delete cfg.owner; ls.set('cfg', cfg); if (name) ls.set('gallery', false); toast(name ? `This device now shows only ${name}` : 'Shared kiosk mode ✓', 'ok'); renderMenu(); }, true);
   $('#m-setup').onclick = () => renderSetup(true);

@@ -132,3 +132,21 @@ h2 { margin: .3rem 0; }
 .memo label { display: block; margin-top: .7rem; }
 a.btn { display: inline-block; text-decoration: none; padding: .9rem 1.2rem; border-radius: 12px; font-weight: 700; }
 a.btn.primary { background: var(--ok, #2e9d55); color: #fff; }
+
+/* log history */
+.histbtn span { font-size: 1rem; }
+@media (max-width: 420px) { .histbtn span { display: none; } }
+.hist { display: grid; gap: .35rem; max-width: 720px; margin: .6rem 0; }
+.hday { margin-top: .6rem; font-weight: 800; color: var(--muted, #c9b4a8); }
+.hrow { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; background: #3a2a24; border-radius: 10px; padding: .55rem .8rem; }
+.htime { font-weight: 800; min-width: 5.2em; }
+.hrow .atype { font-size: .95rem; padding: .15rem .55rem; border-radius: 999px; }
+.hname { flex: 1; min-width: 8em; }
+.hst { margin-left: auto; font-size: .85rem; }
+.hst.ok, .hst.sheet { color: #8fd6a2; } .hst.wait { color: #ffcf7a; }
+
+/* password box */
+.pw-ov { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.7); display: flex; align-items: flex-start; justify-content: center; padding: 12vh 1rem 1rem; }
+.pw-box { background: #3a2a24; color: #f6ece6; border-radius: 16px; padding: 1.2rem; width: min(420px, 100%); display: grid; gap: .7rem; }
+.pw-box h2, .pw-box p { margin: 0; }
+.pw-box input { font-size: 1.5rem; padding: .7rem; border-radius: 10px; border: 1px solid #6b5546; background: #fff; color: #111; width: 100%; box-sizing: border-box; }
