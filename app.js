@@ -5,7 +5,7 @@ import { takeStampedPhoto, consentNotice } from './camera.js';
 import { makeZip, dataUrlToBytes } from './zip.js';
 import { qrCanvas } from './qr.js';
 
-const VERSION = '2.5';
+const VERSION = '2.6';
 const TZ = 'Asia/Manila';
 const LABEL = { in: 'Time In', break_out: 'Break Out', break_in: 'Break In', out: 'Time Out' };
 const TL = { in: 'Pasok', break_out: 'Break', break_in: 'Balik', out: 'Uwi' };
@@ -154,11 +154,10 @@ function renderCode() {
 
 // ---------------- group photo (company devices only, confirmed with the admin PIN) ----------------
 const hhmm = (ts) => fmt(ts, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-// who can do each group action right now (based on their last punch today)
-const GROUP_OK = { in: [undefined, 'out'], break_out: ['in', 'break_in'], break_in: ['break_out'], out: ['in', 'break_in', 'break_out'] };
+// Everyone is always listed: this device can't know about logs made on other phones, so the last log is shown only as a hint.
 const GROUP_TL = { in: 'Sabay-sabay na pasok', break_out: 'Sabay-sabay na break', break_in: 'Sabay-sabay na balik', out: 'Sabay-sabay na uwi' };
 const groupTypes = () => ['in', 'break_out', 'break_in', 'out'];
-const eligible = (type) => roster.staff.filter((p) => GROUP_OK[type].includes(lastToday(p.name)?.type));
+const lastHint = (name) => { const l = lastToday(name); return l ? `Last here: ${LABEL[l.type]} ${timeStr(l.ts)}` : 'No log on this device today'; };
 // Group photos have their own password (⚙︎ → Group photo password). Until one is set, the admin PIN is used.
 const groupPin = () => ls.get('groupPin', '');
 // hidden-typing password box (staff are standing around the tablet) → resolves the typed text, or null if cancelled
@@ -200,11 +199,10 @@ async function setGroupPin() {
 }
 function renderGroupMenu() {
   clearTimeout(homeTimer);
-  const opts = groupTypes().map((t) => ({ t, n: eligible(t).length }));
   app.innerHTML = shell(`<main class="center">
     <h1>👥 Group photo · Sabay-sabay</h1>
     <p class="sub">One photo for several staff. Choose what the group is doing. It needs the group photo password.</p>
-    <div class="acts">${opts.map(({ t, n }) => `<button class="act ${t}" data-t="${t}" ${n ? '' : 'disabled'}>${ICON[t]} Group ${LABEL[t]}<small>${n} staff can</small></button>`).join('')}</div>
+    <div class="acts">${groupTypes().map((t) => `<button class="act ${t}" data-t="${t}">${ICON[t]} Group ${LABEL[t]}<small>${GROUP_TL[t]}</small></button>`).join('')}</div>
     <button class="ghost" id="back">← Back</button>
   </main>`, { bar: false });
   tick();
@@ -214,11 +212,11 @@ function renderGroupMenu() {
 }
 function renderGroup(type = 'out', sel = new Set()) {
   clearTimeout(homeTimer);
-  const list = eligible(type).sort((a, b) => a.name.localeCompare(b.name));
+  const list = [...roster.staff].sort((a, b) => a.name.localeCompare(b.name));
   app.innerHTML = shell(`<main>
     <h1>👥 Group ${LABEL[type]} <small>· ${GROUP_TL[type]}</small></h1>
-    <p class="sub">Tap everyone who is in the group photo. Only staff who can ${LABEL[type]} right now are shown.</p>
-    <div class="names">${list.map((p) => `<button class="name pick ${sel.has(p.name) ? 'on' : ''}" data-n="${esc(p.name)}"><span class="av" style="background:${colorFor(p.name)}">${sel.has(p.name) ? '✓' : esc(initials(p.name))}</span><span class="nm">${esc(p.name)}<small>${esc(p.position || '')}</small></span></button>`).join('') || '<p class="hint">Nobody can do this right now.</p>'}</div>
+    <p class="sub">Tap a name to select, tap again to unselect. Select only the staff who are in the photo.</p>
+    <div class="names">${list.map((p) => `<button class="name pick ${sel.has(p.name) ? 'on' : ''}" data-n="${esc(p.name)}"><span class="av" style="background:${colorFor(p.name)}">${sel.has(p.name) ? '✓' : esc(initials(p.name))}</span><span class="nm">${esc(p.name)}<small>${esc(lastHint(p.name))}</small></span></button>`).join('') || '<p class="hint">No staff loaded yet. Open ⚙︎ → Refresh staff list.</p>'}</div>
     <div class="row">
       <button class="ghost" id="all">${sel.size === list.length && list.length ? 'Clear all' : 'Select all'}</button>
       <button class="ghost" id="back">Cancel</button>
